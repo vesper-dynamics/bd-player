@@ -1,0 +1,16 @@
+[package]
+name = "bd-player"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Native GPUI offline folder-first music player with multiple independent queues"
+
+[dependencies]
+bd-gui.workspace = true
+bd-player-core.workspace = true
+bd-theme.workspace = true
+gpui.workspace = true
+
+[lints]
+workspace = true

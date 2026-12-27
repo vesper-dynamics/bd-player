@@ -1,0 +1,368 @@
+//! Pure, headless Musicolet-style folder & multi-queue state machine.
+
+use crate::library::{list_folder_contents, list_tracks_recursive};
+use crate::model::{FolderEntry, Queue, RepeatMode, SavedSession, Track};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// Which list is currently shown in the main track pane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ViewMode {
+    /// Tracks inside the currently browsed folder.
+    Folder,
+    /// Tracks inside the active Musicolet-style queue tab.
+    Queue,
+}
+
+/// Complete headless state for `bd-player`.
+#[derive(Debug, Clone)]
+pub struct PlayerState {
+    /// Currently browsed directory on disk.
+    pub current_folder: PathBuf,
+    /// Immediate subdirectories of `current_folder`.
+    pub subfolders: Vec<FolderEntry>,
+    /// Immediate audio tracks inside `current_folder`.
+    pub folder_tracks: Vec<Track>,
+    /// Independent named playback queues.
+    pub queues: Vec<Queue>,
+    /// Currently selected queue tab index.
+    pub active_queue: usize,
+    /// Whether the main list shows the current folder or the active queue.
+    pub view_mode: ViewMode,
+    /// Case-insensitive substring filter over visible tracks.
+    pub search_query: String,
+    /// Shuffle mode.
+    pub shuffle: bool,
+    /// Repeat mode.
+    pub repeat: RepeatMode,
+    /// Saved volume (`0.0..=1.0`).
+    pub volume: f32,
+    /// Volume before mute (`None` when not muted).
+    pub muted_restore_vol: Option<f32>,
+    /// Simple deterministic counter for shuffle stepping.
+    shuffle_step: u64,
+    /// Status banner text.
+    pub status_message: String,
+}
+
+impl PlayerState {
+    /// Initialize player state from an optional CLI folder or saved session.
+    #[must_use]
+    pub fn new(initial_folder: Option<PathBuf>) -> Self {
+        let saved = load_session();
+        let default_dir = initial_folder
+            .or_else(|| saved.as_ref().and_then(|s| s.current_folder.clone()))
+            .or_else(dirs::audio_dir)
+            .or_else(dirs::home_dir)
+            .unwrap_or_else(|| PathBuf::from("/"));
+
+        let (queues, active_queue, volume, shuffle, repeat) = match saved {
+            Some(s) if !s.queues.is_empty() => {
+                let idx = s.active_queue.min(s.queues.len() - 1);
+                (s.queues, idx, s.volume.clamp(0.0, 1.0), s.shuffle, s.repeat)
+            }
+            _ => (vec![Queue::new("Queue 1")], 0, 0.8, false, RepeatMode::Off),
+        };
+
+        let mut state = Self {
+            current_folder: default_dir.clone(),
+            subfolders: Vec::new(),
+            folder_tracks: Vec::new(),
+            queues,
+            active_queue,
+            view_mode: ViewMode::Folder,
+            search_query: String::new(),
+            shuffle,
+            repeat,
+            volume,
+            muted_restore_vol: None,
+            shuffle_step: 1,
+            status_message: String::new(),
+        };
+        state.open_folder(default_dir);
+        state
+    }
+
+    /// Navigate the folder browser to `dir` immediately.
+    pub fn open_folder(&mut self, dir: PathBuf) {
+        let (subfolders, folder_tracks) = list_folder_contents(&dir);
+        self.status_message = format!(
+            "{} folder(s) · {} track(s) in {}",
+            subfolders.len(),
+            folder_tracks.len(),
+            dir.display()
+        );
+        self.current_folder = dir;
+        self.subfolders = subfolders;
+        self.folder_tracks = folder_tracks;
+    }
+
+    /// Navigate to the parent directory if one exists.
+    pub fn open_parent(&mut self) {
+        if let Some(parent) = self.current_folder.parent() {
+            self.open_folder(parent.to_path_buf());
+        }
+    }
+
+    /// Reference to the active queue.
+    #[must_use]
+    pub fn queue(&self) -> &Queue {
+        &self.queues[self.active_queue]
+    }
+
+    /// Mutable reference to the active queue.
+    pub fn queue_mut(&mut self) -> &mut Queue {
+        &mut self.queues[self.active_queue]
+    }
+
+    /// Create a new independent queue tab and switch to it.
+    pub fn create_queue(&mut self) {
+        let num = self.queues.len() + 1;
+        self.queues.push(Queue::new(format!("Queue {num}")));
+        self.active_queue = self.queues.len() - 1;
+        self.view_mode = ViewMode::Queue;
+        self.status_message = format!("Created Queue {num}.");
+    }
+
+    /// Close a queue tab (always keeping at least one queue).
+    pub fn close_queue(&mut self, idx: usize) {
+        if self.queues.len() <= 1 || idx >= self.queues.len() {
+            return;
+        }
+        self.queues.remove(idx);
+        if self.active_queue >= self.queues.len() {
+            self.active_queue = self.queues.len() - 1;
+        }
+    }
+
+    /// Replace the active queue with the current folder's tracks and start at `track_idx`.
+    pub fn play_folder_track(&mut self, track_idx: usize) -> Option<PathBuf> {
+        if track_idx >= self.folder_tracks.len() {
+            return None;
+        }
+        let tracks = self.folder_tracks.clone();
+        let path = tracks[track_idx].path.clone();
+        let q = self.queue_mut();
+        q.tracks = tracks;
+        q.current_index = Some(track_idx);
+        self.status_message = format!("Playing {}", self.queue().tracks[track_idx].title);
+        Some(path)
+    }
+
+    /// Replace the active queue with all tracks recursively under `dir` and start at track 0.
+    pub fn play_folder_recursive(&mut self, dir: &Path) -> Option<PathBuf> {
+        let tracks = list_tracks_recursive(dir);
+        if tracks.is_empty() {
+            self.status_message = format!("No audio files found in {}", dir.display());
+            return None;
+        }
+        let first = tracks[0].path.clone();
+        let count = tracks.len();
+        let q = self.queue_mut();
+        q.tracks = tracks;
+        q.current_index = Some(0);
+        self.status_message = format!("Loaded {count} track(s) into {}", self.queue().name);
+        Some(first)
+    }
+
+    /// Append one track to the active queue without interrupting playback.
+    pub fn enqueue_track(&mut self, track: Track) {
+        let title = track.title.clone();
+        let qname = self.queue().name.clone();
+        self.queue_mut().tracks.push(track);
+        self.status_message = format!("Added '{title}' to {qname}.");
+    }
+
+    /// Append all tracks in `dir` (recursively) to the active queue.
+    pub fn enqueue_folder_recursive(&mut self, dir: &Path) {
+        let tracks = list_tracks_recursive(dir);
+        let count = tracks.len();
+        let qname = self.queue().name.clone();
+        self.queue_mut().tracks.extend(tracks);
+        self.status_message = format!("Added {count} track(s) to {qname}.");
+    }
+
+    /// Play a specific index from the active queue.
+    pub fn play_queue_index(&mut self, idx: usize) -> Option<PathBuf> {
+        let q = self.queue_mut();
+        if idx >= q.tracks.len() {
+            return None;
+        }
+        q.current_index = Some(idx);
+        Some(q.tracks[idx].path.clone())
+    }
+
+    /// Remove a track from the active queue.
+    pub fn remove_from_queue(&mut self, idx: usize) {
+        let q = self.queue_mut();
+        if idx >= q.tracks.len() {
+            return;
+        }
+        q.tracks.remove(idx);
+        q.current_index = match q.current_index {
+            Some(_) if q.tracks.is_empty() => None,
+            Some(cur) if cur == idx => Some(cur.min(q.tracks.len() - 1)),
+            Some(cur) if cur > idx => Some(cur - 1),
+            other => other,
+        };
+    }
+
+    /// Advance to the next track respecting `shuffle` and `repeat`.
+    pub fn next_track(&mut self, auto_advance: bool) -> Option<PathBuf> {
+        let len = self.queue().tracks.len();
+        if len == 0 {
+            return None;
+        }
+        let cur = self.queue().current_index.unwrap_or(0);
+
+        if auto_advance && self.repeat == RepeatMode::Track {
+            return self.play_queue_index(cur);
+        }
+
+        let next_idx = if self.shuffle && len > 1 {
+            self.shuffle_step = self
+                .shuffle_step
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            let mut pick = (self.shuffle_step as usize) % len;
+            if pick == cur {
+                pick = (pick + 1) % len;
+            }
+            pick
+        } else if cur + 1 < len {
+            cur + 1
+        } else if self.repeat == RepeatMode::Queue || !auto_advance {
+            0
+        } else {
+            return None;
+        };
+
+        self.play_queue_index(next_idx)
+    }
+
+    /// Go to the previous track in the active queue.
+    pub fn prev_track(&mut self) -> Option<PathBuf> {
+        let len = self.queue().tracks.len();
+        if len == 0 {
+            return None;
+        }
+        let cur = self.queue().current_index.unwrap_or(0);
+        let prev = if cur > 0 { cur - 1 } else { len - 1 };
+        self.play_queue_index(prev)
+    }
+
+    /// Filtered track indices for the currently visible view (`Folder` or `Queue`).
+    #[must_use]
+    pub fn visible_track_indices(&self) -> Vec<usize> {
+        let source: &[Track] = match self.view_mode {
+            ViewMode::Folder => &self.folder_tracks,
+            ViewMode::Queue => &self.queue().tracks,
+        };
+        let needle = self.search_query.trim().to_ascii_lowercase();
+        if needle.is_empty() {
+            return (0..source.len()).collect();
+        }
+        source
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| {
+                t.title.to_ascii_lowercase().contains(&needle)
+                    || t.folder_name.to_ascii_lowercase().contains(&needle)
+            })
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    /// Toggle mute, returning the new effective volume.
+    pub fn toggle_mute(&mut self) -> f32 {
+        if let Some(prev) = self.muted_restore_vol.take() {
+            self.volume = prev;
+        } else {
+            self.muted_restore_vol = Some(self.volume);
+            self.volume = 0.0;
+        }
+        self.volume
+    }
+
+    /// Persist the current queues, folder, and settings to `~/.config/bd-player/session.json`.
+    pub fn save_session(&self) {
+        let Some(path) = session_path() else {
+            return;
+        };
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let session = SavedSession {
+            current_folder: Some(self.current_folder.clone()),
+            queues: self.queues.clone(),
+            active_queue: self.active_queue,
+            volume: self.muted_restore_vol.unwrap_or(self.volume),
+            shuffle: self.shuffle,
+            repeat: self.repeat,
+        };
+        if let Ok(json) = serde_json::to_string_pretty(&session) {
+            let _ = std::fs::write(path, json);
+        }
+    }
+}
+
+/// Format a [`Duration`] as `M:SS`.
+#[must_use]
+pub fn format_time(dur: Duration) -> String {
+    let secs = dur.as_secs();
+    format!("{}:{:02}", secs / 60, secs % 60)
+}
+
+fn session_path() -> Option<PathBuf> {
+    dirs::config_dir().map(|d| d.join("bd-player").join("session.json"))
+}
+
+fn load_session() -> Option<SavedSession> {
+    let path = session_path()?;
+    let text = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn browses_folders_naturally_and_manages_multiple_queues() {
+        let dir = tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("Album B")).unwrap();
+        std::fs::create_dir(dir.path().join("Album A")).unwrap();
+        std::fs::write(dir.path().join("10 - Tenth.mp3"), b"fake").unwrap();
+        std::fs::write(dir.path().join("2 - Second.mp3"), b"fake").unwrap();
+        std::fs::write(dir.path().join("notes.txt"), b"ignore").unwrap();
+
+        let mut state = PlayerState::new(Some(dir.path().to_path_buf()));
+        assert_eq!(state.subfolders.len(), 2);
+        assert_eq!(state.subfolders[0].name, "Album A");
+        assert_eq!(state.folder_tracks.len(), 2);
+        assert_eq!(state.folder_tracks[0].title, "2 - Second");
+        assert_eq!(state.folder_tracks[1].title, "10 - Tenth");
+
+        // Play folder track into Queue 1
+        let played = state.play_folder_track(0).unwrap();
+        assert!(played.ends_with("2 - Second.mp3"));
+        assert_eq!(state.queue().tracks.len(), 2);
+
+        // Create independent Queue 2 without losing Queue 1
+        state.create_queue();
+        assert_eq!(state.queues.len(), 2);
+        assert_eq!(state.active_queue, 1);
+        assert!(state.queue().tracks.is_empty());
+
+        // Switch back to Queue 1 and advance
+        state.active_queue = 0;
+        let next = state.next_track(true).unwrap();
+        assert!(next.ends_with("10 - Tenth.mp3"));
+        assert!(state.next_track(true).is_none());
+
+        state.repeat = RepeatMode::Queue;
+        let wrapped = state.next_track(true).unwrap();
+        assert!(wrapped.ends_with("2 - Second.mp3"));
+    }
+}

@@ -1,0 +1,338 @@
+//! Root GPUI view wiring titlebar, folder sidebar, multi-queue tracks, and audio polling.
+
+use crate::sidebar::render_sidebar;
+use crate::tracks::render_tracks_pane;
+use crate::transport::{clamped_seek, render_transport};
+use bd_gui::{
+    ButtonVariant, DesktopTheme, Role, button_variant, color, drag_spacer, pill, titlebar_shell,
+};
+use bd_player_core::{AudioEngine, AudioSnapshot, PlayerState, ViewMode};
+use gpui::{
+    Context, Decorations, FocusHandle, FontWeight, KeyDownEvent, MouseButton, PathPromptOptions,
+    SharedString, UniformListScrollHandle, Window, div, prelude::*, px,
+};
+use std::path::PathBuf;
+use std::time::Duration;
+
+/// Root GPUI entity for `bd-player`.
+pub struct PlayerView {
+    /// Headless folder & multi-queue state machine.
+    pub state: PlayerState,
+    /// Background pure-Rust `rodio` + `symphonia` audio playback engine.
+    pub audio: AudioEngine,
+    /// Latest polled audio snapshot for rendering.
+    pub audio_snap: AudioSnapshot,
+    last_finished_seq: u64,
+    theme: DesktopTheme,
+    focus: FocusHandle,
+    folder_scroll: UniformListScrollHandle,
+    track_scroll: UniformListScrollHandle,
+}
+
+impl PlayerView {
+    /// Create a new `bd-player` root view and start the 100ms playback progress poller.
+    pub fn new(initial_dir: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let state = PlayerState::new(initial_dir);
+        let audio = AudioEngine::start(state.volume);
+        let audio_snap = audio.snapshot();
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+
+        // Poll audio playback progress and auto-advance queues on natural track finish.
+        cx.spawn(async move |weak, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(100))
+                    .await;
+                let alive = weak
+                    .update(cx, |this, cx| {
+                        this.poll_audio(cx);
+                    })
+                    .is_ok();
+                if !alive {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        Self {
+            state,
+            audio,
+            audio_snap,
+            last_finished_seq: 0,
+            theme: DesktopTheme::Vesper,
+            focus,
+            folder_scroll: UniformListScrollHandle::new(),
+            track_scroll: UniformListScrollHandle::new(),
+        }
+    }
+
+    fn poll_audio(&mut self, cx: &mut Context<Self>) {
+        let snap = self.audio.snapshot();
+        let finished = snap.finished_seq > self.last_finished_seq;
+        let changed = snap.is_playing != self.audio_snap.is_playing
+            || snap.is_paused != self.audio_snap.is_paused
+            || snap.position.as_secs() != self.audio_snap.position.as_secs()
+            || snap.current_path != self.audio_snap.current_path
+            || snap.last_error != self.audio_snap.last_error
+            || finished;
+
+        self.audio_snap = snap;
+        if finished {
+            self.last_finished_seq = self.audio_snap.finished_seq;
+            self.play_next(true, cx);
+            return;
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
+    /// Open a native OS folder picker dialog and navigate to the selected directory.
+    pub fn choose_folder(&mut self, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Select music folder".into()),
+        });
+        cx.spawn(async move |weak, cx| {
+            if let Ok(Ok(Some(selected))) = paths.await
+                && let Some(dir) = selected.first()
+            {
+                let target = dir.to_path_buf();
+                let _ = weak.update(cx, |this, cx| {
+                    this.state.open_folder(target);
+                    this.state.view_mode = ViewMode::Folder;
+                    this.state.save_session();
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Play a track from the currently visible view (`Folder` or `Queue`).
+    pub fn play_visible_track(&mut self, track_idx: usize, cx: &mut Context<Self>) {
+        let target = match self.state.view_mode {
+            ViewMode::Folder => self.state.play_folder_track(track_idx),
+            ViewMode::Queue => self.state.play_queue_index(track_idx),
+        };
+        if let Some(path) = target {
+            self.audio.play(path);
+            self.state.save_session();
+            cx.notify();
+        }
+    }
+
+    /// Load and play all tracks recursively inside the current folder.
+    pub fn play_current_folder(&mut self, cx: &mut Context<Self>) {
+        let dir = self.state.current_folder.clone();
+        if let Some(path) = self.state.play_folder_recursive(&dir) {
+            self.audio.play(path);
+            self.state.save_session();
+            cx.notify();
+        }
+    }
+
+    /// Toggle play/pause, or start the active queue's current track if stopped.
+    pub fn toggle_play_pause(&mut self, cx: &mut Context<Self>) {
+        if self.audio_snap.current_path.is_some() {
+            self.audio.toggle_pause();
+        } else if let Some(track) = self.state.queue().current_track() {
+            self.audio.play(track.path.clone());
+        } else if !self.state.folder_tracks.is_empty()
+            && let Some(path) = self.state.play_folder_track(0)
+        {
+            self.audio.play(path);
+        }
+        cx.notify();
+    }
+
+    /// Advance to the next track in the active queue.
+    pub fn play_next(&mut self, auto_advance: bool, cx: &mut Context<Self>) {
+        if let Some(path) = self.state.next_track(auto_advance) {
+            self.audio.play(path);
+            self.state.save_session();
+        }
+        cx.notify();
+    }
+
+    /// Go to the previous track in the active queue.
+    pub fn play_prev(&mut self, cx: &mut Context<Self>) {
+        if let Some(path) = self.state.prev_track() {
+            self.audio.play(path);
+            self.state.save_session();
+        }
+        cx.notify();
+    }
+
+    /// Seek forward or backward by `delta_secs` seconds.
+    pub fn seek_relative(&mut self, delta_secs: i64, cx: &mut Context<Self>) {
+        let target = clamped_seek(
+            self.audio_snap.position,
+            delta_secs,
+            self.audio_snap.duration,
+        );
+        self.audio.seek(target);
+        cx.notify();
+    }
+
+    /// Adjust volume by `delta` (`-1.0..=1.0`).
+    pub fn adjust_volume(&mut self, delta: f32, cx: &mut Context<Self>) {
+        self.state.muted_restore_vol = None;
+        self.state.volume = (self.state.volume + delta).clamp(0.0, 1.0);
+        self.audio.set_volume(self.state.volume);
+        self.state.save_session();
+        cx.notify();
+    }
+
+    fn handle_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event.keystroke.key.as_str() {
+            "space" => self.toggle_play_pause(cx),
+            "right" => self.seek_relative(5, cx),
+            "left" => self.seek_relative(-5, cx),
+            "n" => self.play_next(false, cx),
+            "p" => self.play_prev(cx),
+            "m" => {
+                let vol = self.state.toggle_mute();
+                self.audio.set_volume(vol);
+                cx.notify();
+            }
+            _ => {}
+        }
+    }
+
+    fn render_titlebar(&mut self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
+        let client = matches!(window.window_decorations(), Decorations::Client { .. });
+        let controls = window.window_controls();
+        let maximized = window.is_maximized();
+        let theme_label = match self.theme {
+            DesktopTheme::Vesper => "Vesper",
+            DesktopTheme::Obsidian => "Obsidian",
+            DesktopTheme::Dawn => "Dawn",
+        };
+
+        let brand = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_2()
+            .h_full()
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(color(Role::Body))
+                    .child("bd-player"),
+            )
+            .child(
+                div()
+                    .text_size(px(11.5))
+                    .text_color(color(Role::Muted))
+                    .child("Folder-first offline music player"),
+            )
+            .when(client, |d| {
+                d.on_mouse_down(MouseButton::Left, |event, window, _| {
+                    if event.click_count == 2 {
+                        window.zoom_window();
+                    } else {
+                        window.start_window_move();
+                    }
+                })
+                .on_mouse_down(MouseButton::Right, |e, w, _| w.show_window_menu(e.position))
+            });
+
+        titlebar_shell()
+            .child(brand)
+            .child(drag_spacer(client))
+            .child(
+                pill("btn-theme", theme_label, false).on_click(cx.listener(|this, _, _, cx| {
+                    this.theme = match this.theme {
+                        DesktopTheme::Vesper => DesktopTheme::Obsidian,
+                        DesktopTheme::Obsidian => DesktopTheme::Dawn,
+                        DesktopTheme::Dawn => DesktopTheme::Vesper,
+                    };
+                    bd_gui::set_theme(this.theme);
+                    cx.notify();
+                })),
+            )
+            .when(client, |d| {
+                d.child(div().mx_1().h(px(14.)).w(px(1.)).bg(color(Role::Border)))
+                    .when(controls.minimize, |d| {
+                        d.child(
+                            button_variant("win-min", "—", ButtonVariant::Ghost)
+                                .on_click(|_, w, _| w.minimize_window()),
+                        )
+                    })
+                    .when(controls.maximize, |d| {
+                        d.child(
+                            button_variant(
+                                "win-max",
+                                if maximized { "❐" } else { "□" },
+                                ButtonVariant::Ghost,
+                            )
+                            .on_click(|_, w, _| w.zoom_window()),
+                        )
+                    })
+                    .child(
+                        button_variant("win-close", "×", ButtonVariant::Ghost)
+                            .hover(|s| s.bg(color(Role::Error)).text_color(color(Role::Body)))
+                            .on_click(cx.listener(|this, _, w, _| {
+                                this.state.save_session();
+                                w.remove_window();
+                            })),
+                    )
+            })
+    }
+}
+
+impl gpui::Render for PlayerView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("bd-player-root")
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::handle_key_down))
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(bd_gui::canvas_bg())
+            .text_color(color(Role::Body))
+            .child(self.render_titlebar(window, cx))
+            // Main split: Folder sidebar + Tracks / Multi-Queue pane
+            .child(
+                div()
+                    .flex_1()
+                    .w_full()
+                    .flex()
+                    .overflow_hidden()
+                    .child(render_sidebar(self, &self.folder_scroll, cx))
+                    .child(render_tracks_pane(self, &self.track_scroll, cx)),
+            )
+            // Transport bar
+            .child(render_transport(self, cx))
+            // Status footer
+            .child(
+                div()
+                    .h(px(24.))
+                    .px_3()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .bg(bd_gui::canvas_bg())
+                    .border_t_1()
+                    .border_color(color(Role::Border))
+                    .text_size(px(11.))
+                    .text_color(color(Role::Muted))
+                    .child(SharedString::from(self.state.status_message.clone()))
+                    .child("Space: Play/Pause · ←/→: Seek ±5s · N/P: Next/Prev · M: Mute"),
+            )
+            .children(bd_gui::resize_grips(window))
+    }
+}
