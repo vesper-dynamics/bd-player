@@ -33,6 +33,10 @@ pub struct PlayerView {
     pub audio_snap: AudioSnapshot,
     /// Native fuzzy search text field in the toolbar.
     pub search_field: Entity<TextField>,
+    /// Native text field for inline queue renaming.
+    pub rename_field: Entity<TextField>,
+    /// True while the inline queue rename editor is visible.
+    pub renaming_queue: bool,
     /// Cached album art for the currently playing track.
     pub current_art: Option<Arc<Image>>,
     /// Smooth scrollbar state for the left folder list.
@@ -69,6 +73,9 @@ impl PlayerView {
             )
             .expect("empty valid")
         });
+        let rename_field = cx.new(|cx| {
+            TextField::new("Queue name", "Queue name…", "", 128, cx).expect("empty valid")
+        });
         cx.observe(&search_field, |this, field, cx| {
             let text = field.read(cx).text().to_string();
             this.state.set_search(text);
@@ -99,6 +106,8 @@ impl PlayerView {
             audio,
             audio_snap,
             search_field,
+            rename_field,
+            renaming_queue: false,
             current_art: None,
             folder_scrollbar: ScrollbarState::new(),
             track_scrollbar: ScrollbarState::new(),
@@ -290,18 +299,62 @@ impl PlayerView {
         cx.notify();
     }
 
+    /// Begin inline renaming of the currently active queue tab.
+    pub fn start_rename_queue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let current_name = self.state.queue().name.clone();
+        self.rename_field.update(cx, |field, cx| {
+            let _ = field.set_text(current_name, cx);
+        });
+        self.renaming_queue = true;
+        let handle = self.rename_field.read(cx).focus_handle(cx);
+        window.focus(&handle, cx);
+        cx.notify();
+    }
+
+    /// Save the inline queue rename and return focus to the player.
+    pub fn commit_rename_queue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let next_name = self.rename_field.read(cx).text().to_string();
+        self.state.rename_active_queue(next_name);
+        self.state.save_session();
+        self.renaming_queue = false;
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// Cancel inline queue renaming and return focus to the player.
+    pub fn cancel_rename_queue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.renaming_queue = false;
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
     fn handle_key_down(
         &mut self,
         event: &KeyDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let rename_focused = self
+            .rename_field
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
+        let key = event.keystroke.key.as_str();
+
+        if rename_focused {
+            match key {
+                "enter" => self.commit_rename_queue(window, cx),
+                "escape" => self.cancel_rename_queue(window, cx),
+                _ => {}
+            }
+            return;
+        }
+
         let search_focused = self
             .search_field
             .read(cx)
             .focus_handle(cx)
             .is_focused(window);
-        let key = event.keystroke.key.as_str();
 
         if search_focused {
             match key {

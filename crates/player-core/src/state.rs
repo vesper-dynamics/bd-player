@@ -132,10 +132,64 @@ impl PlayerState {
         if self.queues.len() <= 1 || idx >= self.queues.len() {
             return;
         }
-        self.queues.remove(idx);
+        let removed = self.queues.remove(idx);
         if self.active_queue >= self.queues.len() {
             self.active_queue = self.queues.len() - 1;
         }
+        self.status_message = format!("Deleted '{}'.", removed.name);
+    }
+
+    /// Remove all tracks from the active queue without deleting the queue tab.
+    pub fn clear_active_queue(&mut self) {
+        let q = self.queue_mut();
+        let name = q.name.clone();
+        q.tracks.clear();
+        q.current_index = None;
+        self.selected_track_vis = None;
+        self.status_message = format!("Cleared {name}.");
+    }
+
+    /// Rename the active queue tab (ignores empty/whitespace-only names).
+    pub fn rename_active_queue(&mut self, name: impl Into<String>) {
+        let trimmed = name.into().trim().to_string();
+        if trimmed.is_empty() {
+            return;
+        }
+        self.queue_mut().name = trimmed.clone();
+        self.status_message = format!("Renamed queue to '{trimmed}'.");
+    }
+
+    /// Insert one track immediately after the currently playing track in the active queue.
+    pub fn enqueue_play_next(&mut self, track: Track) {
+        let title = track.title.clone();
+        let q = self.queue_mut();
+        let qname = q.name.clone();
+        let insert_at = match q.current_index {
+            Some(cur) if cur < q.tracks.len() => cur + 1,
+            _ => 0,
+        };
+        q.tracks.insert(insert_at, track);
+        self.status_message = format!("Playing '{title}' next in {qname}.");
+    }
+
+    /// Move a track up (`delta < 0`) or down (`delta > 0`) in the active queue, keeping
+    /// `current_index` synced with the currently playing track.
+    pub fn move_queue_track(&mut self, idx: usize, delta: isize) -> Option<usize> {
+        let q = self.queue_mut();
+        if idx >= q.tracks.len() || delta == 0 {
+            return None;
+        }
+        let target = idx.checked_add_signed(delta)?;
+        if target >= q.tracks.len() {
+            return None;
+        }
+        q.tracks.swap(idx, target);
+        q.current_index = match q.current_index {
+            Some(cur) if cur == idx => Some(target),
+            Some(cur) if cur == target => Some(idx),
+            other => other,
+        };
+        Some(target)
     }
 
     /// Replace the active queue with the current folder's tracks and start at `track_idx`.
@@ -488,5 +542,32 @@ mod tests {
         state.repeat = RepeatMode::Queue;
         let wrapped = state.next_track(true).unwrap();
         assert!(wrapped.ends_with("2 - Second.mp3"));
+
+        // Play Next inserts right after current_index (0)
+        let extra = Track {
+            path: dir.path().join("extra.mp3"),
+            title: "Extra".into(),
+            folder_name: "root".into(),
+            format: "MP3".into(),
+            file_size: 4,
+        };
+        state.enqueue_play_next(extra);
+        assert_eq!(state.queue().tracks.len(), 3);
+        assert_eq!(state.queue().tracks[1].title, "Extra");
+        assert_eq!(state.queue().current_index, Some(0));
+
+        // Move currently playing track down (0 -> 1) keeps current_index synced
+        assert_eq!(state.move_queue_track(0, 1), Some(1));
+        assert_eq!(state.queue().current_index, Some(1));
+        assert_eq!(state.queue().tracks[1].title, "2 - Second");
+
+        // Rename, clear, and delete queue
+        state.rename_active_queue("  Late Night  ");
+        assert_eq!(state.queue().name, "Late Night");
+        state.clear_active_queue();
+        assert!(state.queue().tracks.is_empty());
+        assert_eq!(state.queue().current_index, None);
+        state.close_queue(0);
+        assert_eq!(state.queues.len(), 1);
     }
 }

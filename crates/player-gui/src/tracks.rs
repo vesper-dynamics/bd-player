@@ -54,11 +54,15 @@ pub fn render_tracks_pane(
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.state.active_queue = q_idx;
                     this.state.view_mode = ViewMode::Queue;
+                    this.renaming_queue = false;
                     cx.notify();
                 }))
                 .child(SharedString::from(label)),
         );
     }
+
+    let can_delete_queue = view_ref.state.queues.len() > 1;
+    let queue_non_empty = !view_ref.state.queue().tracks.is_empty();
 
     div()
         .flex_1()
@@ -101,6 +105,90 @@ pub fn render_tracks_pane(
                         ),
                 ),
         )
+        // Queue management bar when viewing a queue tab
+        .when(view_mode == ViewMode::Queue, |d| {
+            d.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px_3()
+                    .py(px(5.))
+                    .bg(color(Role::Panel))
+                    .border_b_1()
+                    .border_color(color(Role::Border))
+                    .child(if view_ref.renaming_queue {
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(div().w(px(180.)).child(view_ref.rename_field.clone()))
+                            .child(
+                                button_variant("btn-rename-save", "Save", ButtonVariant::Primary)
+                                    .on_click(cx.listener(|this, _, w, cx| {
+                                        this.commit_rename_queue(w, cx);
+                                    })),
+                            )
+                            .child(
+                                button_variant("btn-rename-cancel", "Cancel", ButtonVariant::Ghost)
+                                    .on_click(cx.listener(|this, _, w, cx| {
+                                        this.cancel_rename_queue(w, cx);
+                                    })),
+                            )
+                    } else {
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                button_variant("btn-rename-queue", "Rename", ButtonVariant::Ghost)
+                                    .on_click(cx.listener(|this, _, w, cx| {
+                                        this.start_rename_queue(w, cx);
+                                    })),
+                            )
+                            .when(queue_non_empty, |bar| {
+                                bar.child(
+                                    button_variant(
+                                        "btn-clear-queue",
+                                        "Clear Queue",
+                                        ButtonVariant::Ghost,
+                                    )
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            this.state.clear_active_queue();
+                                            this.state.save_session();
+                                            cx.notify();
+                                        },
+                                    )),
+                                )
+                            })
+                            .when(can_delete_queue, |bar| {
+                                bar.child(
+                                    button_variant(
+                                        "btn-delete-queue",
+                                        "Delete Queue",
+                                        ButtonVariant::Ghost,
+                                    )
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            let idx = this.state.active_queue;
+                                            this.state.close_queue(idx);
+                                            this.state.save_session();
+                                            cx.notify();
+                                        },
+                                    )),
+                                )
+                            })
+                    })
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(color(Role::Muted))
+                            .child("Use ↑ / ↓ on rows to reorder"),
+                    ),
+            )
+        })
         // Virtualized track list + vertical jump/scroll rail
         .child(
             div()
@@ -133,7 +221,12 @@ pub fn render_tracks_pane(
                                     let folder = track.folder_name.clone();
                                     let fmt = track.format.clone();
                                     let track_clone = track.clone();
+                                    let track_next = track.clone();
+                                    let queue_len = source.len();
                                     let view_play = view.clone();
+                                    let view_next = view.clone();
+                                    let view_up = view.clone();
+                                    let view_down = view.clone();
                                     let view_act = view.clone();
 
                                     let bg = if is_playing || is_selected {
@@ -219,7 +312,93 @@ pub fn render_tracks_pane(
                                                 .text_color(color(Role::Muted))
                                                 .child(SharedString::from(fmt)),
                                         )
-                                        // Enqueue (+Q) or Remove (×) button
+                                        // Row actions: Folder -> Next / +Q; Queue -> ↑ / ↓ / ×
+                                        .when(mode == ViewMode::Folder, |row| {
+                                            row.child(
+                                                div()
+                                                    .id(("track-next", vis_idx))
+                                                    .px_2()
+                                                    .py(px(2.))
+                                                    .rounded_sm()
+                                                    .text_size(px(11.))
+                                                    .text_color(color(Role::Muted))
+                                                    .hover(|h| {
+                                                        h.bg(color(Role::Raised))
+                                                            .text_color(color(Role::Accent))
+                                                    })
+                                                    .on_click(move |_, _, cx| {
+                                                        cx.stop_propagation();
+                                                        let t = track_next.clone();
+                                                        view_next.update(cx, |this, cx| {
+                                                            this.state.enqueue_play_next(t);
+                                                            this.state.save_session();
+                                                            cx.notify();
+                                                        });
+                                                    })
+                                                    .child("Next"),
+                                            )
+                                        })
+                                        .when(mode == ViewMode::Queue, |row| {
+                                            row.child(
+                                                div()
+                                                    .id(("track-up", vis_idx))
+                                                    .px(px(5.))
+                                                    .py(px(2.))
+                                                    .rounded_sm()
+                                                    .text_size(px(11.))
+                                                    .text_color(if track_idx > 0 {
+                                                        color(Role::Muted)
+                                                    } else {
+                                                        color(Role::Border)
+                                                    })
+                                                    .when(track_idx > 0, |d| {
+                                                        d.hover(|h| {
+                                                            h.bg(color(Role::Raised))
+                                                                .text_color(color(Role::Body))
+                                                        })
+                                                        .on_click(move |_, _, cx| {
+                                                            cx.stop_propagation();
+                                                            view_up.update(cx, |this, cx| {
+                                                                this.state.move_queue_track(
+                                                                    track_idx, -1,
+                                                                );
+                                                                this.state.save_session();
+                                                                cx.notify();
+                                                            });
+                                                        })
+                                                    })
+                                                    .child("↑"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id(("track-down", vis_idx))
+                                                    .px(px(5.))
+                                                    .py(px(2.))
+                                                    .rounded_sm()
+                                                    .text_size(px(11.))
+                                                    .text_color(if track_idx + 1 < queue_len {
+                                                        color(Role::Muted)
+                                                    } else {
+                                                        color(Role::Border)
+                                                    })
+                                                    .when(track_idx + 1 < queue_len, |d| {
+                                                        d.hover(|h| {
+                                                            h.bg(color(Role::Raised))
+                                                                .text_color(color(Role::Body))
+                                                        })
+                                                        .on_click(move |_, _, cx| {
+                                                            cx.stop_propagation();
+                                                            view_down.update(cx, |this, cx| {
+                                                                this.state
+                                                                    .move_queue_track(track_idx, 1);
+                                                                this.state.save_session();
+                                                                cx.notify();
+                                                            });
+                                                        })
+                                                    })
+                                                    .child("↓"),
+                                            )
+                                        })
                                         .child(
                                             div()
                                                 .id(("track-act", vis_idx))
