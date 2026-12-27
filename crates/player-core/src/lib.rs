@@ -1,11 +1,13 @@
 //! Offline, folder-first music library browser, multi-queue state machine, and pure-Rust
 //! audio playback engine for `bd-player`.
 
+pub mod artwork;
 pub mod audio;
 pub mod library;
 pub mod model;
 pub mod state;
 
+pub use artwork::{AlbumArt, ArtFormat, load_album_art};
 pub use audio::{AudioEngine, AudioSnapshot};
 pub use library::{is_audio_file, list_folder_contents, list_tracks_recursive};
 pub use model::{FolderEntry, Queue, RepeatMode, SavedSession, Track};

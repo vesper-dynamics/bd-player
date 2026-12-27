@@ -7,14 +7,17 @@ use bd_gui::{
     ButtonVariant, DesktopTheme, Role, TextField, button_variant, color, drag_spacer, pill,
     titlebar_shell,
 };
-use bd_player_core::{AudioEngine, AudioSnapshot, PlayerState, ViewMode, list_tracks_recursive};
+use bd_player_core::{
+    ArtFormat, AudioEngine, AudioSnapshot, PlayerState, ViewMode, list_tracks_recursive,
+    load_album_art,
+};
 use gpui::{
-    Context, Decorations, Entity, FocusHandle, Focusable, FontWeight, KeyDownEvent, MouseButton,
-    PathPromptOptions, ScrollStrategy, SharedString, UniformListScrollHandle, Window, div,
-    prelude::*, px,
+    Context, Decorations, Entity, FocusHandle, Focusable, FontWeight, Image, ImageFormat,
+    KeyDownEvent, MouseButton, PathPromptOptions, ScrollStrategy, SharedString,
+    UniformListScrollHandle, Window, div, prelude::*, px,
 };
 use std::path::PathBuf;
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 /// Root GPUI entity for `bd-player`.
@@ -27,6 +30,9 @@ pub struct PlayerView {
     pub audio_snap: AudioSnapshot,
     /// Native fuzzy search text field in the toolbar.
     pub search_field: Entity<TextField>,
+    /// Cached album art for the currently playing track.
+    pub current_art: Option<Arc<Image>>,
+    art_loaded_for: Option<PathBuf>,
     last_finished_seq: u64,
     theme: DesktopTheme,
     focus: FocusHandle,
@@ -82,6 +88,8 @@ impl PlayerView {
             audio,
             audio_snap,
             search_field,
+            current_art: None,
+            art_loaded_for: None,
             last_finished_seq: 0,
             theme: DesktopTheme::Vesper,
             focus,
@@ -93,14 +101,18 @@ impl PlayerView {
     fn poll_audio(&mut self, cx: &mut Context<Self>) {
         let snap = self.audio.snapshot();
         let finished = snap.finished_seq > self.last_finished_seq;
+        let track_changed = snap.current_path != self.audio_snap.current_path;
         let changed = snap.is_playing != self.audio_snap.is_playing
             || snap.is_paused != self.audio_snap.is_paused
             || snap.position.as_secs() != self.audio_snap.position.as_secs()
-            || snap.current_path != self.audio_snap.current_path
+            || track_changed
             || snap.last_error != self.audio_snap.last_error
             || finished;
 
         self.audio_snap = snap;
+        if track_changed {
+            self.refresh_artwork();
+        }
         if finished {
             self.last_finished_seq = self.audio_snap.finished_seq;
             self.play_next(true, cx);
@@ -109,6 +121,23 @@ impl PlayerView {
         if changed {
             cx.notify();
         }
+    }
+
+    fn refresh_artwork(&mut self) {
+        let next_path = self.audio_snap.current_path.clone();
+        if next_path == self.art_loaded_for {
+            return;
+        }
+        self.art_loaded_for = next_path.clone();
+        self.current_art = next_path.as_deref().and_then(load_album_art).map(|art| {
+            let fmt = match art.format {
+                ArtFormat::Jpeg => ImageFormat::Jpeg,
+                ArtFormat::Png => ImageFormat::Png,
+                ArtFormat::Webp => ImageFormat::Webp,
+                ArtFormat::Gif => ImageFormat::Gif,
+            };
+            Arc::new(Image::from_bytes(fmt, art.bytes))
+        });
     }
 
     /// Open a native OS folder picker dialog and navigate to the selected directory.

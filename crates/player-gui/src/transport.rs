@@ -3,7 +3,7 @@
 use crate::app::PlayerView;
 use bd_gui::{ButtonVariant, Role, button_variant, color};
 use bd_player_core::format_time;
-use gpui::{Context, Div, FontWeight, SharedString, div, prelude::*, px};
+use gpui::{Context, Div, FontWeight, ObjectFit, SharedString, div, img, prelude::*, px};
 use std::time::Duration;
 
 /// Render the bottom playback transport bar.
@@ -91,27 +91,66 @@ pub fn render_transport(view: &PlayerView, cx: &mut Context<PlayerView>) -> Div 
                 .items_center()
                 .justify_between()
                 .gap_4()
-                // Track info
+                // Album art + track info
                 .child(
                     div()
-                        .w(px(280.))
+                        .w(px(320.))
                         .flex()
-                        .flex_col()
+                        .items_center()
+                        .gap_3()
                         .overflow_hidden()
-                        .child(
+                        .child(if let Some(ref art) = view.current_art {
                             div()
-                                .text_size(px(13.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(color(Role::Body))
-                                .whitespace_nowrap()
-                                .child(SharedString::from(title.to_string())),
-                        )
-                        .child(
+                                .w(px(44.))
+                                .h(px(44.))
+                                .flex_none()
+                                .rounded_md()
+                                .overflow_hidden()
+                                .border_1()
+                                .border_color(color(Role::Border))
+                                .child(
+                                    img(art.clone())
+                                        .w_full()
+                                        .h_full()
+                                        .object_fit(ObjectFit::Cover),
+                                )
+                        } else {
                             div()
-                                .text_size(px(11.5))
+                                .w(px(44.))
+                                .h(px(44.))
+                                .flex_none()
+                                .rounded_md()
+                                .bg(color(Role::Raised))
+                                .border_1()
+                                .border_color(color(Role::Border))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(16.))
                                 .text_color(color(Role::Muted))
-                                .whitespace_nowrap()
-                                .child(SharedString::from(subtitle.to_string())),
+                                .child("♪")
+                        })
+                        .child(
+                            div()
+                                .flex_1()
+                                .flex()
+                                .flex_col()
+                                .overflow_hidden()
+                                .child(
+                                    div()
+                                        .text_size(px(13.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(color(Role::Body))
+                                        .whitespace_nowrap()
+                                        .child(SharedString::from(title.to_string())),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .text_color(color(Role::Muted))
+                                        .whitespace_nowrap()
+                                        .child(SharedString::from(subtitle.to_string())),
+                                ),
                         ),
                 )
                 // Main playback buttons
