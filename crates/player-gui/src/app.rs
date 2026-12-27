@@ -4,12 +4,14 @@ use crate::sidebar::render_sidebar;
 use crate::tracks::render_tracks_pane;
 use crate::transport::{clamped_seek, render_transport};
 use bd_gui::{
-    ButtonVariant, DesktopTheme, Role, button_variant, color, drag_spacer, pill, titlebar_shell,
+    ButtonVariant, DesktopTheme, Role, TextField, button_variant, color, drag_spacer, pill,
+    titlebar_shell,
 };
 use bd_player_core::{AudioEngine, AudioSnapshot, PlayerState, ViewMode, list_tracks_recursive};
 use gpui::{
-    Context, Decorations, FocusHandle, FontWeight, KeyDownEvent, MouseButton, PathPromptOptions,
-    SharedString, UniformListScrollHandle, Window, div, prelude::*, px,
+    Context, Decorations, Entity, FocusHandle, Focusable, FontWeight, KeyDownEvent, MouseButton,
+    PathPromptOptions, ScrollStrategy, SharedString, UniformListScrollHandle, Window, div,
+    prelude::*, px,
 };
 use std::path::PathBuf;
 use std::sync::mpsc;
@@ -23,6 +25,8 @@ pub struct PlayerView {
     pub audio: AudioEngine,
     /// Latest polled audio snapshot for rendering.
     pub audio_snap: AudioSnapshot,
+    /// Native fuzzy search text field in the toolbar.
+    pub search_field: Entity<TextField>,
     last_finished_seq: u64,
     theme: DesktopTheme,
     focus: FocusHandle,
@@ -38,6 +42,22 @@ impl PlayerView {
         let audio_snap = audio.snapshot();
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        let search_field = cx.new(|cx| {
+            TextField::new(
+                "Fuzzy filter",
+                "Fuzzy filter tracks & folders (/)…",
+                "",
+                512,
+                cx,
+            )
+            .expect("empty valid")
+        });
+        cx.observe(&search_field, |this, field, cx| {
+            let text = field.read(cx).text().to_string();
+            this.state.set_search(text);
+            cx.notify();
+        })
+        .detach();
 
         // Poll audio playback progress and auto-advance queues on natural track finish.
         cx.spawn(async move |weak, cx| {
@@ -61,6 +81,7 @@ impl PlayerView {
             state,
             audio,
             audio_snap,
+            search_field,
             last_finished_seq: 0,
             theme: DesktopTheme::Vesper,
             focus,
@@ -227,10 +248,104 @@ impl PlayerView {
     fn handle_key_down(
         &mut self,
         event: &KeyDownEvent,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match event.keystroke.key.as_str() {
+        let search_focused = self
+            .search_field
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
+        let key = event.keystroke.key.as_str();
+
+        if search_focused {
+            match key {
+                "escape" => {
+                    window.focus(&self.focus, cx);
+                }
+                "enter" => {
+                    // Play first fuzzy match immediately on Enter!
+                    let first = self
+                        .state
+                        .filtered_track_indices()
+                        .and_then(|v| v.first().copied())
+                        .or_else(|| (self.state.active_view_len() > 0).then_some(0));
+                    if let Some(idx) = first {
+                        self.play_visible_track(idx, cx);
+                    }
+                    window.focus(&self.focus, cx);
+                }
+                _ => {}
+            }
+            return;
+        }
+
+        if key == "/" || (key == "f" && event.keystroke.modifiers.control) {
+            let sf = self.search_field.read(cx).focus_handle(cx);
+            window.focus(&sf, cx);
+            return;
+        }
+
+        let visible_len = self
+            .state
+            .filtered_track_indices()
+            .map_or_else(|| self.state.active_view_len(), |v| v.len());
+
+        match key {
+            "up" | "k" => {
+                if let Some(vis) = self.state.move_track_selection(-1, visible_len) {
+                    self.track_scroll
+                        .scroll_to_item(vis, ScrollStrategy::Nearest);
+                    cx.notify();
+                }
+            }
+            "down" | "j" => {
+                if let Some(vis) = self.state.move_track_selection(1, visible_len) {
+                    self.track_scroll
+                        .scroll_to_item(vis, ScrollStrategy::Nearest);
+                    cx.notify();
+                }
+            }
+            "pageup" => {
+                if let Some(vis) = self.state.move_track_selection(-20, visible_len) {
+                    self.track_scroll
+                        .scroll_to_item(vis, ScrollStrategy::Nearest);
+                    cx.notify();
+                }
+            }
+            "pagedown" => {
+                if let Some(vis) = self.state.move_track_selection(20, visible_len) {
+                    self.track_scroll
+                        .scroll_to_item(vis, ScrollStrategy::Nearest);
+                    cx.notify();
+                }
+            }
+            "home" => {
+                if visible_len > 0 {
+                    self.state.selected_track_vis = Some(0);
+                    self.track_scroll.scroll_to_item(0, ScrollStrategy::Top);
+                    cx.notify();
+                }
+            }
+            "end" => {
+                if visible_len > 0 {
+                    let last = visible_len - 1;
+                    self.state.selected_track_vis = Some(last);
+                    self.track_scroll
+                        .scroll_to_item(last, ScrollStrategy::Bottom);
+                    cx.notify();
+                }
+            }
+            "enter" => {
+                if let Some(vis) = self.state.selected_track_vis {
+                    let track_idx = self
+                        .state
+                        .filtered_track_indices()
+                        .and_then(|v| v.get(vis).copied())
+                        .unwrap_or(vis);
+                    self.play_visible_track(track_idx, cx);
+                }
+            }
             "space" => self.toggle_play_pause(cx),
             "right" => self.seek_relative(5, cx),
             "left" => self.seek_relative(-5, cx),

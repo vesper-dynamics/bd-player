@@ -29,8 +29,10 @@ pub struct PlayerState {
     pub active_queue: usize,
     /// Whether the main list shows the current folder or the active queue.
     pub view_mode: ViewMode,
-    /// Case-insensitive substring filter over visible tracks.
+    /// Case-insensitive fuzzy filter over visible folders and tracks.
     pub search_query: String,
+    /// Currently highlighted row index inside the active track view (for keyboard nav).
+    pub selected_track_vis: Option<usize>,
     /// Shuffle mode.
     pub shuffle: bool,
     /// Repeat mode.
@@ -72,6 +74,7 @@ impl PlayerState {
             active_queue,
             view_mode: ViewMode::Folder,
             search_query: String::new(),
+            selected_track_vis: None,
             shuffle,
             repeat,
             volume,
@@ -260,30 +263,65 @@ impl PlayerState {
         }
     }
 
-    /// Filtered track indices for the currently visible view (`Folder` or `Queue`).
+    /// Update the fuzzy search query and reset row selection.
+    pub fn set_search(&mut self, query: String) {
+        self.search_query = query;
+        self.selected_track_vis = None;
+    }
+
+    /// Fuzzy-filtered folder indices for the sidebar (`None` when search is empty).
+    #[must_use]
+    pub fn filtered_folder_indices(&self) -> Option<Vec<usize>> {
+        let query = self.search_query.trim();
+        if query.is_empty() {
+            return None;
+        }
+        let mut scored: Vec<(i32, usize)> = self
+            .subfolders
+            .iter()
+            .enumerate()
+            .filter_map(|(i, f)| fuzzy_score(query, &f.name).map(|score| (score, i)))
+            .collect();
+        scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        Some(scored.into_iter().map(|(_, i)| i).collect())
+    }
+
+    /// Fuzzy-filtered track indices for the currently visible view (`Folder` or `Queue`).
     /// Returns `None` when no search filter is active so callers can index `0..len` in O(1)
     /// without allocating a large index vector on 50,000+ track queues.
     #[must_use]
     pub fn filtered_track_indices(&self) -> Option<Vec<usize>> {
-        let needle = self.search_query.trim().to_ascii_lowercase();
-        if needle.is_empty() {
+        let query = self.search_query.trim();
+        if query.is_empty() {
             return None;
         }
         let source: &[Track] = match self.view_mode {
             ViewMode::Folder => &self.folder_tracks,
             ViewMode::Queue => &self.queue().tracks,
         };
-        Some(
-            source
-                .iter()
-                .enumerate()
-                .filter(|(_, t)| {
-                    t.title.to_ascii_lowercase().contains(&needle)
-                        || t.folder_name.to_ascii_lowercase().contains(&needle)
-                })
-                .map(|(i, _)| i)
-                .collect(),
-        )
+        let mut scored: Vec<(i32, usize)> = source
+            .iter()
+            .enumerate()
+            .filter_map(|(i, t)| {
+                let s1 = fuzzy_score(query, &t.title);
+                let s2 = fuzzy_score(query, &t.folder_name).map(|s| s - 10);
+                s1.max(s2).map(|score| (score, i))
+            })
+            .collect();
+        scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        Some(scored.into_iter().map(|(_, i)| i).collect())
+    }
+
+    /// Move keyboard selection by `delta` visible rows and return the new visible index.
+    pub fn move_track_selection(&mut self, delta: isize, visible_len: usize) -> Option<usize> {
+        if visible_len == 0 {
+            self.selected_track_vis = None;
+            return None;
+        }
+        let cur = self.selected_track_vis.unwrap_or(0) as isize;
+        let next = (cur + delta).clamp(0, (visible_len - 1) as isize) as usize;
+        self.selected_track_vis = Some(next);
+        Some(next)
     }
 
     /// Replace the active queue with pre-loaded tracks (from a background scan) and start at 0.
@@ -354,6 +392,49 @@ impl PlayerState {
 pub fn format_time(dur: Duration) -> String {
     let secs = dur.as_secs();
     format!("{}:{:02}", secs / 60, secs % 60)
+}
+
+/// Fast case-insensitive subsequence fuzzy scorer (rewards consecutive & word-start matches).
+#[must_use]
+pub fn fuzzy_score(query: &str, haystack: &str) -> Option<i32> {
+    let q_lower: Vec<char> = query
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    if q_lower.is_empty() {
+        return Some(0);
+    }
+
+    let mut qi = 0usize;
+    let mut score = 0i32;
+    let mut prev_matched = false;
+    let mut prev_sep = true;
+
+    for ch in haystack.chars() {
+        let lc = ch.to_ascii_lowercase();
+        if qi < q_lower.len() && lc == q_lower[qi] {
+            score += 10;
+            if prev_matched {
+                score += 8;
+            }
+            if prev_sep {
+                score += 6;
+            }
+            prev_matched = true;
+            qi += 1;
+        } else {
+            prev_matched = false;
+        }
+        prev_sep = !ch.is_alphanumeric();
+    }
+
+    if qi == q_lower.len() {
+        // Slightly prefer shorter, tighter matches.
+        Some(score - (haystack.len() as i32 / 8))
+    } else {
+        None
+    }
 }
 
 fn session_path() -> Option<PathBuf> {
