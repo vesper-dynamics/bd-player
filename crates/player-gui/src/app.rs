@@ -462,11 +462,7 @@ impl PlayerView {
         let client = matches!(window.window_decorations(), Decorations::Client { .. });
         let controls = window.window_controls();
         let maximized = window.is_maximized();
-        let theme_label = match self.theme {
-            DesktopTheme::Vesper => "Vesper",
-            DesktopTheme::Obsidian => "Obsidian",
-            DesktopTheme::Dawn => "Dawn",
-        };
+        let theme_label = self.theme.label();
 
         let brand = div()
             .flex()
@@ -503,11 +499,7 @@ impl PlayerView {
             .child(drag_spacer(client))
             .child(
                 pill("btn-theme", theme_label, false).on_click(cx.listener(|this, _, _, cx| {
-                    this.theme = match this.theme {
-                        DesktopTheme::Vesper => DesktopTheme::Obsidian,
-                        DesktopTheme::Obsidian => DesktopTheme::Dawn,
-                        DesktopTheme::Dawn => DesktopTheme::Vesper,
-                    };
+                    this.theme = this.theme.next();
                     bd_gui::set_theme(this.theme);
                     cx.notify();
                 })),

@@ -28,3 +28,5 @@ cargo run --release --locked -p bd-player -- /path/to/your/music
 ```
 
 Run `./scripts/check` to execute formatting, Clippy, tests, rustdoc, and `--help` smoke checks.
+
+Click the theme name in the title bar to cycle through all twelve shared Baby Dragon desktop themes.
