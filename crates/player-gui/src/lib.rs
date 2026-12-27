@@ -13,7 +13,7 @@ use std::path::PathBuf;
 pub fn run(initial_dir: Option<PathBuf>) {
     bd_gui::application().run(move |cx: &mut App| {
         cx.on_window_closed(|cx, _| cx.quit()).detach();
-        bd_gui::set_theme(bd_gui::DesktopTheme::Vesper);
+        bd_gui::start_theme_sync(cx, bd_gui::DesktopTheme::Vesper, None);
         let options = bd_gui::AppWindowSpec::standard("org.babydragon.player")
             .expect("valid app ID")
             .options(cx, None);

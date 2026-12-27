@@ -5,8 +5,7 @@ use crate::sidebar::render_sidebar;
 use crate::tracks::render_tracks_pane;
 use crate::transport::{clamped_seek, render_transport};
 use bd_gui::{
-    ButtonVariant, DesktopTheme, Role, TextField, button_variant, color, drag_spacer, pill,
-    titlebar_shell,
+    ButtonVariant, Role, TextField, button_variant, color, drag_spacer, pill, titlebar_shell,
 };
 use bd_player_core::{
     ArtFormat, AudioEngine, AudioSnapshot, PlayerState, ViewMode, list_tracks_recursive,
@@ -49,7 +48,6 @@ pub struct PlayerView {
     pub dragging_seek: Rc<Cell<bool>>,
     art_loaded_for: Option<PathBuf>,
     last_finished_seq: u64,
-    theme: DesktopTheme,
     focus: FocusHandle,
     folder_scroll: UniformListScrollHandle,
     track_scroll: UniformListScrollHandle,
@@ -115,7 +113,6 @@ impl PlayerView {
             dragging_seek: Rc::new(Cell::new(false)),
             art_loaded_for: None,
             last_finished_seq: 0,
-            theme: DesktopTheme::Vesper,
             focus,
             folder_scroll: UniformListScrollHandle::new(),
             track_scroll: UniformListScrollHandle::new(),
@@ -462,7 +459,11 @@ impl PlayerView {
         let client = matches!(window.window_decorations(), Decorations::Client { .. });
         let controls = window.window_controls();
         let maximized = window.is_maximized();
-        let theme_label = self.theme.label();
+        let theme_label = if bd_gui::theme_sync_error(cx).is_some() {
+            "Theme settings!"
+        } else {
+            bd_gui::active_theme().label()
+        };
 
         let brand = div()
             .flex()
@@ -498,9 +499,8 @@ impl PlayerView {
             .child(brand)
             .child(drag_spacer(client))
             .child(
-                pill("btn-theme", theme_label, false).on_click(cx.listener(|this, _, _, cx| {
-                    this.theme = this.theme.next();
-                    bd_gui::set_theme(this.theme);
+                pill("btn-theme", theme_label, false).on_click(cx.listener(|_, _, _, cx| {
+                    bd_gui::theme_sync::choose_next_shared_theme(cx);
                     cx.notify();
                 })),
             )
