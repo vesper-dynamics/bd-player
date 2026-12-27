@@ -1,7 +1,7 @@
 //! Main track pane with Folder view and Musicolet-style multi-queue tabs.
 
 use crate::app::PlayerView;
-use crate::sidebar::render_jump_rail;
+use crate::scrollbar::render_scrollbar;
 use bd_gui::{ButtonVariant, Role, button_variant, color, pill, segmented_track};
 use bd_player_core::ViewMode;
 use gpui::{
@@ -258,10 +258,11 @@ pub fn render_tracks_pane(
                         .size_full(),
                     ),
                 )
-                .child(render_jump_rail(
+                .child(render_scrollbar(
                     "track-scroll",
-                    visible_count,
                     scroll.clone(),
+                    view_ref.track_scrollbar.clone(),
+                    cx,
                 )),
         )
 }

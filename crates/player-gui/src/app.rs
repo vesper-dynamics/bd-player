@@ -1,5 +1,6 @@
 //! Root GPUI view wiring titlebar, folder sidebar, multi-queue tracks, and audio polling.
 
+use crate::scrollbar::ScrollbarState;
 use crate::sidebar::render_sidebar;
 use crate::tracks::render_tracks_pane;
 use crate::transport::{clamped_seek, render_transport};
@@ -12,11 +13,13 @@ use bd_player_core::{
     load_album_art,
 };
 use gpui::{
-    Context, Decorations, Entity, FocusHandle, Focusable, FontWeight, Image, ImageFormat,
-    KeyDownEvent, MouseButton, PathPromptOptions, ScrollStrategy, SharedString,
+    Bounds, Context, Decorations, Entity, FocusHandle, Focusable, FontWeight, Image, ImageFormat,
+    KeyDownEvent, MouseButton, PathPromptOptions, Pixels, ScrollStrategy, SharedString,
     UniformListScrollHandle, Window, div, prelude::*, px,
 };
+use std::cell::Cell;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
@@ -32,6 +35,14 @@ pub struct PlayerView {
     pub search_field: Entity<TextField>,
     /// Cached album art for the currently playing track.
     pub current_art: Option<Arc<Image>>,
+    /// Smooth scrollbar state for the left folder list.
+    pub folder_scrollbar: ScrollbarState,
+    /// Smooth scrollbar state for the main track list.
+    pub track_scrollbar: ScrollbarState,
+    /// Cached layout bounds of the bottom seek bar for smooth click/drag scrubbing.
+    pub seek_bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// True while the user is dragging the seek bar thumb.
+    pub dragging_seek: Rc<Cell<bool>>,
     art_loaded_for: Option<PathBuf>,
     last_finished_seq: u64,
     theme: DesktopTheme,
@@ -89,6 +100,10 @@ impl PlayerView {
             audio_snap,
             search_field,
             current_art: None,
+            folder_scrollbar: ScrollbarState::new(),
+            track_scrollbar: ScrollbarState::new(),
+            seek_bounds: Rc::new(Cell::new(Bounds::default())),
+            dragging_seek: Rc::new(Cell::new(false)),
             art_loaded_for: None,
             last_finished_seq: 0,
             theme: DesktopTheme::Vesper,
@@ -104,7 +119,8 @@ impl PlayerView {
         let track_changed = snap.current_path != self.audio_snap.current_path;
         let changed = snap.is_playing != self.audio_snap.is_playing
             || snap.is_paused != self.audio_snap.is_paused
-            || snap.position.as_secs() != self.audio_snap.position.as_secs()
+            || snap.position.as_millis() / 200 != self.audio_snap.position.as_millis() / 200
+            || snap.duration != self.audio_snap.duration
             || track_changed
             || snap.last_error != self.audio_snap.last_error
             || finished;

@@ -1,10 +1,11 @@
 //! Left-hand folder browser sidebar (zero database, direct filesystem navigation).
 
 use crate::app::PlayerView;
+use crate::scrollbar::render_scrollbar;
 use bd_gui::{ButtonVariant, Role, button_variant, color};
 use gpui::{
-    Context, Div, FontWeight, ScrollStrategy, SharedString, UniformListScrollHandle, div,
-    prelude::*, px, uniform_list,
+    Context, Div, FontWeight, SharedString, UniformListScrollHandle, div, prelude::*, px,
+    uniform_list,
 };
 
 /// Render the left folder browser pane.
@@ -172,43 +173,11 @@ pub fn render_sidebar(
                         .size_full(),
                     ),
                 )
-                .child(render_jump_rail(
+                .child(render_scrollbar(
                     "folder-scroll",
-                    folder_count,
                     scroll.clone(),
+                    view_ref.folder_scrollbar.clone(),
+                    cx,
                 )),
         )
-}
-
-/// Compact vertical jump/scroll rail with clickable segments so large lists are effortless to scrub.
-pub fn render_jump_rail(
-    id_prefix: &'static str,
-    total_items: usize,
-    scroll: UniformListScrollHandle,
-) -> Div {
-    let steps = 16usize;
-    div()
-        .w(px(12.))
-        .flex_none()
-        .h_full()
-        .flex()
-        .flex_col()
-        .bg(color(Role::Panel))
-        .border_l_1()
-        .border_color(color(Role::Border))
-        .children((0..steps).map(move |step| {
-            let handle = scroll.clone();
-            div()
-                .id((id_prefix, step))
-                .flex_1()
-                .w_full()
-                .cursor_pointer()
-                .hover(|d| d.bg(color(Role::Accent)))
-                .on_click(move |_, _, _| {
-                    if total_items > 0 {
-                        let target = (step * total_items) / steps;
-                        handle.scroll_to_item(target.min(total_items - 1), ScrollStrategy::Top);
-                    }
-                })
-        }))
 }

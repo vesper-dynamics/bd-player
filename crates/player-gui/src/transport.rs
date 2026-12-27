@@ -3,7 +3,10 @@
 use crate::app::PlayerView;
 use bd_gui::{ButtonVariant, Role, button_variant, color};
 use bd_player_core::format_time;
-use gpui::{Context, Div, FontWeight, ObjectFit, SharedString, div, img, prelude::*, px};
+use gpui::{
+    Bounds, Context, Div, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ObjectFit, SharedString, Stateful, canvas, div, fill, img, point, prelude::*, px, size,
+};
 use std::time::Duration;
 
 /// Render the bottom playback transport bar.
@@ -16,9 +19,13 @@ pub fn render_transport(view: &PlayerView, cx: &mut Context<PlayerView>) -> Div 
     });
 
     let pos_text = format_time(snap.position);
-    let dur_text = snap
-        .duration
-        .map_or_else(|| "--:--".to_string(), format_time);
+    let dur_text = match snap.duration {
+        Some(total) => {
+            let rem = total.saturating_sub(snap.position);
+            format!("-{} / {}", format_time(rem), format_time(total))
+        }
+        None => "--:--".to_string(),
+    };
 
     let progress = snap
         .duration
@@ -67,7 +74,7 @@ pub fn render_transport(view: &PlayerView, cx: &mut Context<PlayerView>) -> Div 
                                 }),
                             ),
                         )
-                        .child(render_seek_bar(progress, snap.duration, cx))
+                        .child(render_seek_bar(view, progress, snap.duration, cx))
                         .child(
                             button_variant("seek-fwd", "+10s", ButtonVariant::Ghost).on_click(
                                 cx.listener(|this, _, _, cx| {
@@ -78,7 +85,10 @@ pub fn render_transport(view: &PlayerView, cx: &mut Context<PlayerView>) -> Div 
                 )
                 .child(
                     div()
-                        .w(px(44.))
+                        .w(px(96.))
+                        .flex()
+                        .justify_end()
+                        .whitespace_nowrap()
                         .text_size(px(11.5))
                         .text_color(color(Role::Muted))
                         .child(dur_text),
@@ -271,41 +281,119 @@ pub fn render_transport(view: &PlayerView, cx: &mut Context<PlayerView>) -> Div 
         })
 }
 
-fn render_seek_bar(progress: f32, duration: Option<Duration>, cx: &mut Context<PlayerView>) -> Div {
-    let steps = 50usize;
-    let filled_steps = ((progress * steps as f32).round() as usize).min(steps);
-    let view = cx.entity().clone();
+fn render_seek_bar(
+    view: &PlayerView,
+    progress: f32,
+    duration: Option<Duration>,
+    cx: &mut Context<PlayerView>,
+) -> Stateful<Div> {
+    let bounds_prepaint = view.seek_bounds.clone();
+    let bounds_down = view.seek_bounds.clone();
+    let bounds_move = view.seek_bounds.clone();
+    let dragging_down = view.dragging_seek.clone();
+    let dragging_move = view.dragging_seek.clone();
+    let dragging_up = view.dragging_seek.clone();
+    let dragging_up_out = view.dragging_seek.clone();
 
-    div().flex_1().h(px(14.)).flex().items_center().child(
-        div()
-            .flex_1()
-            .h(px(6.))
-            .rounded_full()
-            .bg(color(Role::Raised))
-            .overflow_hidden()
-            .flex()
-            .children((0..steps).map(move |step| {
-                let is_filled = step < filled_steps;
-                let target_view = view.clone();
-                div()
-                    .id(("seek-seg", step))
-                    .flex_1()
-                    .h_full()
-                    .cursor_pointer()
-                    .when(is_filled, |d| d.bg(color(Role::Accent)))
-                    .hover(|d| d.bg(color(Role::Body)))
-                    .on_click(move |_, _, cx| {
-                        if let Some(total) = duration {
-                            let frac = step as f64 / steps as f64;
-                            let target = Duration::from_secs_f64(total.as_secs_f64() * frac);
-                            target_view.update(cx, |this, cx| {
-                                this.audio.seek(target);
-                                cx.notify();
-                            });
-                        }
-                    })
-            })),
-    )
+    div()
+        .id("seek-bar-track")
+        .flex_1()
+        .h(px(18.))
+        .cursor_pointer()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, event: &MouseDownEvent, _window, cx| {
+                let Some(total) = duration else {
+                    return;
+                };
+                let bounds = bounds_down.get();
+                let w = f32::from(bounds.size.width);
+                if w <= 1.0 {
+                    return;
+                }
+                dragging_down.set(true);
+                let frac = ((f32::from(event.position.x) - f32::from(bounds.origin.x)) / w)
+                    .clamp(0.0, 1.0);
+                let target = Duration::from_secs_f64(total.as_secs_f64() * f64::from(frac));
+                this.audio.seek(target);
+                this.audio_snap.position = target;
+                cx.notify();
+            }),
+        )
+        .on_mouse_move(
+            cx.listener(move |this, event: &MouseMoveEvent, _window, cx| {
+                if !dragging_move.get() {
+                    return;
+                }
+                if event.pressed_button != Some(MouseButton::Left) {
+                    dragging_move.set(false);
+                    return;
+                }
+                let Some(total) = duration else {
+                    return;
+                };
+                let bounds = bounds_move.get();
+                let w = f32::from(bounds.size.width);
+                if w <= 1.0 {
+                    return;
+                }
+                let frac = ((f32::from(event.position.x) - f32::from(bounds.origin.x)) / w)
+                    .clamp(0.0, 1.0);
+                let target = Duration::from_secs_f64(total.as_secs_f64() * f64::from(frac));
+                this.audio.seek(target);
+                this.audio_snap.position = target;
+                cx.notify();
+            }),
+        )
+        .on_mouse_up(
+            MouseButton::Left,
+            cx.listener(move |_this, _event: &MouseUpEvent, _window, _cx| {
+                dragging_up.set(false);
+            }),
+        )
+        .on_mouse_up_out(
+            MouseButton::Left,
+            cx.listener(move |_this, _event: &MouseUpEvent, _window, _cx| {
+                dragging_up_out.set(false);
+            }),
+        )
+        .child(
+            canvas(
+                move |bounds, _window, _cx| {
+                    bounds_prepaint.set(bounds);
+                },
+                move |bounds, (), window, _cx| {
+                    let track_h = px(6.);
+                    let track_y = bounds.origin.y + (bounds.size.height - track_h) * 0.5;
+                    let track_bounds = Bounds::new(
+                        point(bounds.origin.x, track_y),
+                        size(bounds.size.width, track_h),
+                    );
+                    window.paint_quad(fill(track_bounds, color(Role::Raised)).corner_radii(px(3.)));
+
+                    let clamped = progress.clamp(0.0, 1.0);
+                    let fill_w = bounds.size.width * clamped;
+                    if fill_w > px(0.5) {
+                        let fill_bounds =
+                            Bounds::new(point(bounds.origin.x, track_y), size(fill_w, track_h));
+                        window.paint_quad(
+                            fill(fill_bounds, color(Role::Accent)).corner_radii(px(3.)),
+                        );
+                    }
+
+                    if duration.is_some() {
+                        let knob = px(12.);
+                        let knob_x = (bounds.origin.x + fill_w - knob * 0.5)
+                            .clamp(bounds.origin.x, bounds.origin.x + bounds.size.width - knob);
+                        let knob_y = bounds.origin.y + (bounds.size.height - knob) * 0.5;
+                        let knob_bounds = Bounds::new(point(knob_x, knob_y), size(knob, knob));
+                        window
+                            .paint_quad(fill(knob_bounds, color(Role::Body)).corner_radii(px(6.)));
+                    }
+                },
+            )
+            .size_full(),
+        )
 }
 
 /// Helper to compute a clamped relative seek target.
