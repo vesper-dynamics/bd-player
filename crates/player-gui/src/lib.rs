@@ -13,7 +13,9 @@ pub fn run(initial_dir: Option<PathBuf>) {
     bd_gui::application().run(move |cx: &mut App| {
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         bd_gui::set_theme(bd_gui::DesktopTheme::Vesper);
-        let options = bd_gui::client_window(cx);
+        let options = bd_gui::AppWindowSpec::standard("org.babydragon.player")
+            .expect("valid app ID")
+            .options(cx, None);
         let dir = initial_dir.clone();
         let opened = cx.open_window(options, move |window, cx| {
             window.set_window_title("bd-player");

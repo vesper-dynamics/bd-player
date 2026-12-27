@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}"
+BIN_DIR="${HOME}/.local/bin"
+
+mkdir -p "$BIN_DIR" "$DATA_DIR/applications"
+
+if [ -x "$ROOT/target/release/bd-player" ]; then
+    ln -sf "$ROOT/target/release/bd-player" "$BIN_DIR/bd-player"
+elif [ -x "$ROOT/target/debug/bd-player" ]; then
+    ln -sf "$ROOT/target/debug/bd-player" "$BIN_DIR/bd-player"
+fi
+
+for size_dir in "$ROOT"/assets/icons/hicolor/*; do
+    size="$(basename "$size_dir")"
+    mkdir -p "$DATA_DIR/icons/hicolor/$size/apps"
+    cp -f "$size_dir/apps/org.babydragon.player.png" "$DATA_DIR/icons/hicolor/$size/apps/"
+done
+
+cp -f "$ROOT/assets/org.babydragon.player.desktop" "$DATA_DIR/applications/"
+
+if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database "$DATA_DIR/applications" >/dev/null 2>&1 || true
+fi
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+    gtk-update-icon-cache -f -t "$DATA_DIR/icons/hicolor" >/dev/null 2>&1 || true
+fi
+
+echo "Installed org.babydragon.player icons and desktop entry to $DATA_DIR"

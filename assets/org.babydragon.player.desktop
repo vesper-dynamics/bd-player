@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Baby Dragon Player
+GenericName=Music Player
+Comment=Offline, folder-first music player with multiple independent queues
+Exec=bd-player %f
+Icon=org.babydragon.player
+Terminal=false
+Categories=AudioVideo;Audio;Player;Music;
+MimeType=audio/mpeg;audio/flac;audio/ogg;audio/x-wav;audio/mp4;audio/aac;inode/directory;
+StartupWMClass=org.babydragon.player
+Keywords=music;audio;player;mp3;flac;folder;queue;
