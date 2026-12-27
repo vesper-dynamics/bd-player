@@ -549,6 +549,7 @@ name = "bd-gui"
 version = "0.5.0-dev"
 dependencies = [
  "bd-theme",
+ "bd-ui",
  "gpui",
  "gpui_platform",
  "unicode-segmentation",
@@ -581,6 +582,10 @@ version = "0.5.0-dev"
 dependencies = [
  "serde",
 ]
+
+[[package]]
+name = "bd-ui"
+version = "0.5.0-dev"
 
 [[package]]
 name = "bindgen"
