@@ -67,20 +67,7 @@ pub fn render_transport(view: &PlayerView, cx: &mut Context<PlayerView>) -> Div 
                                 }),
                             ),
                         )
-                        .child(
-                            div()
-                                .flex_1()
-                                .h(px(6.))
-                                .rounded_full()
-                                .bg(color(Role::Raised))
-                                .overflow_hidden()
-                                .child(
-                                    div()
-                                        .h_full()
-                                        .w(gpui::relative(progress))
-                                        .bg(color(Role::Accent)),
-                                ),
-                        )
+                        .child(render_seek_bar(progress, snap.duration, cx))
                         .child(
                             button_variant("seek-fwd", "+10s", ButtonVariant::Ghost).on_click(
                                 cx.listener(|this, _, _, cx| {
@@ -243,6 +230,43 @@ pub fn render_transport(view: &PlayerView, cx: &mut Context<PlayerView>) -> Div 
                     .child(SharedString::from(err)),
             )
         })
+}
+
+fn render_seek_bar(progress: f32, duration: Option<Duration>, cx: &mut Context<PlayerView>) -> Div {
+    let steps = 50usize;
+    let filled_steps = ((progress * steps as f32).round() as usize).min(steps);
+    let view = cx.entity().clone();
+
+    div().flex_1().h(px(14.)).flex().items_center().child(
+        div()
+            .flex_1()
+            .h(px(6.))
+            .rounded_full()
+            .bg(color(Role::Raised))
+            .overflow_hidden()
+            .flex()
+            .children((0..steps).map(move |step| {
+                let is_filled = step < filled_steps;
+                let target_view = view.clone();
+                div()
+                    .id(("seek-seg", step))
+                    .flex_1()
+                    .h_full()
+                    .cursor_pointer()
+                    .when(is_filled, |d| d.bg(color(Role::Accent)))
+                    .hover(|d| d.bg(color(Role::Body)))
+                    .on_click(move |_, _, cx| {
+                        if let Some(total) = duration {
+                            let frac = step as f64 / steps as f64;
+                            let target = Duration::from_secs_f64(total.as_secs_f64() * frac);
+                            target_view.update(cx, |this, cx| {
+                                this.audio.seek(target);
+                                cx.notify();
+                            });
+                        }
+                    })
+            })),
+    )
 }
 
 /// Helper to compute a clamped relative seek target.

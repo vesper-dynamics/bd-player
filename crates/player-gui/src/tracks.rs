@@ -171,8 +171,9 @@ pub fn render_tracks_pane(
                                         // Playing glyph or row number
                                         .child(
                                             div()
-                                                .w(px(28.))
+                                                .w(px(52.))
                                                 .flex_none()
+                                                .whitespace_nowrap()
                                                 .text_size(px(11.5))
                                                 .text_color(if is_playing {
                                                     color(Role::Accent)
