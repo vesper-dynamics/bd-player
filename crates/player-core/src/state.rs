@@ -251,26 +251,63 @@ impl PlayerState {
         self.play_queue_index(prev)
     }
 
-    /// Filtered track indices for the currently visible view (`Folder` or `Queue`).
+    /// Current track count in the active view (`Folder` or `Queue`).
     #[must_use]
-    pub fn visible_track_indices(&self) -> Vec<usize> {
+    pub fn active_view_len(&self) -> usize {
+        match self.view_mode {
+            ViewMode::Folder => self.folder_tracks.len(),
+            ViewMode::Queue => self.queue().tracks.len(),
+        }
+    }
+
+    /// Filtered track indices for the currently visible view (`Folder` or `Queue`).
+    /// Returns `None` when no search filter is active so callers can index `0..len` in O(1)
+    /// without allocating a large index vector on 50,000+ track queues.
+    #[must_use]
+    pub fn filtered_track_indices(&self) -> Option<Vec<usize>> {
+        let needle = self.search_query.trim().to_ascii_lowercase();
+        if needle.is_empty() {
+            return None;
+        }
         let source: &[Track] = match self.view_mode {
             ViewMode::Folder => &self.folder_tracks,
             ViewMode::Queue => &self.queue().tracks,
         };
-        let needle = self.search_query.trim().to_ascii_lowercase();
-        if needle.is_empty() {
-            return (0..source.len()).collect();
+        Some(
+            source
+                .iter()
+                .enumerate()
+                .filter(|(_, t)| {
+                    t.title.to_ascii_lowercase().contains(&needle)
+                        || t.folder_name.to_ascii_lowercase().contains(&needle)
+                })
+                .map(|(i, _)| i)
+                .collect(),
+        )
+    }
+
+    /// Replace the active queue with pre-loaded tracks (from a background scan) and start at 0.
+    pub fn set_queue_tracks_and_play(&mut self, tracks: Vec<Track>) -> Option<PathBuf> {
+        if tracks.is_empty() {
+            self.status_message = "No audio files found in folder.".to_string();
+            return None;
         }
-        source
-            .iter()
-            .enumerate()
-            .filter(|(_, t)| {
-                t.title.to_ascii_lowercase().contains(&needle)
-                    || t.folder_name.to_ascii_lowercase().contains(&needle)
-            })
-            .map(|(i, _)| i)
-            .collect()
+        let first = tracks[0].path.clone();
+        let count = tracks.len();
+        let qname = self.queue().name.clone();
+        let q = self.queue_mut();
+        q.tracks = tracks;
+        q.current_index = Some(0);
+        self.status_message = format!("Loaded {count} track(s) into {qname}.");
+        Some(first)
+    }
+
+    /// Append pre-loaded tracks (from a background scan) into the active queue.
+    pub fn append_queue_tracks(&mut self, tracks: Vec<Track>) {
+        let count = tracks.len();
+        let qname = self.queue().name.clone();
+        self.queue_mut().tracks.extend(tracks);
+        self.status_message = format!("Added {count} track(s) to {qname}.");
     }
 
     /// Toggle mute, returning the new effective volume.
@@ -284,14 +321,11 @@ impl PlayerState {
         self.volume
     }
 
-    /// Persist the current queues, folder, and settings to `~/.config/bd-player/session.json`.
+    /// Persist the current queues, folder, and settings off the UI thread.
     pub fn save_session(&self) {
         let Some(path) = session_path() else {
             return;
         };
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
         let session = SavedSession {
             current_folder: Some(self.current_folder.clone()),
             queues: self.queues.clone(),
@@ -300,9 +334,18 @@ impl PlayerState {
             shuffle: self.shuffle,
             repeat: self.repeat,
         };
-        if let Ok(json) = serde_json::to_string_pretty(&session) {
-            let _ = std::fs::write(path, json);
-        }
+        // Write compact JSON on a background thread so saving 15k+ track queues never hitches UI.
+        std::thread::spawn(move || {
+            if let Some(parent) = path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            if let Ok(json) = serde_json::to_string(&session) {
+                let tmp = path.with_extension("json.tmp");
+                if std::fs::write(&tmp, json).is_ok() {
+                    let _ = std::fs::rename(&tmp, &path);
+                }
+            }
+        });
     }
 }
 

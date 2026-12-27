@@ -16,8 +16,10 @@ pub fn render_tracks_pane(
 ) -> Div {
     let view_mode = view_ref.state.view_mode;
     let active_queue = view_ref.state.active_queue;
-    let visible = view_ref.state.visible_track_indices();
-    let visible_count = visible.len();
+    let filtered = view_ref.state.filtered_track_indices();
+    let visible_count = filtered
+        .as_ref()
+        .map_or_else(|| view_ref.state.active_view_len(), Vec::len);
     let view = cx.entity().clone();
 
     let mut tab_strip = segmented_track().child(
@@ -105,7 +107,9 @@ pub fn render_tracks_pane(
 
                     range
                         .map(|vis_idx| {
-                            let track_idx = visible[vis_idx];
+                            let track_idx = filtered
+                                .as_ref()
+                                .map_or(vis_idx, |indices| indices[vis_idx]);
                             let track = &source[track_idx];
                             let is_playing = playing_path == Some(&track.path);
                             let striped = vis_idx % 2 == 1;

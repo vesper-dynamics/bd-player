@@ -6,12 +6,13 @@ use crate::transport::{clamped_seek, render_transport};
 use bd_gui::{
     ButtonVariant, DesktopTheme, Role, button_variant, color, drag_spacer, pill, titlebar_shell,
 };
-use bd_player_core::{AudioEngine, AudioSnapshot, PlayerState, ViewMode};
+use bd_player_core::{AudioEngine, AudioSnapshot, PlayerState, ViewMode, list_tracks_recursive};
 use gpui::{
     Context, Decorations, FocusHandle, FontWeight, KeyDownEvent, MouseButton, PathPromptOptions,
     SharedString, UniformListScrollHandle, Window, div, prelude::*, px,
 };
 use std::path::PathBuf;
+use std::sync::mpsc;
 use std::time::Duration;
 
 /// Root GPUI entity for `bd-player`.
@@ -126,14 +127,49 @@ impl PlayerView {
         }
     }
 
-    /// Load and play all tracks recursively inside the current folder.
+    /// Load and play all tracks recursively inside the current folder on a background thread.
     pub fn play_current_folder(&mut self, cx: &mut Context<Self>) {
+        self.load_folder_async(true, cx);
+    }
+
+    /// Append all tracks recursively inside the current folder on a background thread.
+    pub fn enqueue_current_folder(&mut self, cx: &mut Context<Self>) {
+        self.load_folder_async(false, cx);
+    }
+
+    fn load_folder_async(&mut self, play_immediately: bool, cx: &mut Context<Self>) {
         let dir = self.state.current_folder.clone();
-        if let Some(path) = self.state.play_folder_recursive(&dir) {
-            self.audio.play(path);
-            self.state.save_session();
-            cx.notify();
-        }
+        self.state.status_message = format!("Scanning audio files in {}...", dir.display());
+        cx.notify();
+
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let tracks = list_tracks_recursive(&dir);
+            let _ = tx.send(tracks);
+        });
+
+        cx.spawn(async move |weak, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(30))
+                    .await;
+                if let Ok(tracks) = rx.try_recv() {
+                    let _ = weak.update(cx, |this, cx| {
+                        if play_immediately {
+                            if let Some(first) = this.state.set_queue_tracks_and_play(tracks) {
+                                this.audio.play(first);
+                            }
+                        } else {
+                            this.state.append_queue_tracks(tracks);
+                        }
+                        this.state.save_session();
+                        cx.notify();
+                    });
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
     /// Toggle play/pause, or start the active queue's current track if stopped.

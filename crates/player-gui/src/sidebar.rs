@@ -107,10 +107,7 @@ pub fn render_sidebar(
                                 ButtonVariant::Secondary,
                             )
                             .on_click(cx.listener(|this, _, _, cx| {
-                                let dir = this.state.current_folder.clone();
-                                this.state.enqueue_folder_recursive(&dir);
-                                this.state.save_session();
-                                cx.notify();
+                                this.enqueue_current_folder(cx);
                             })),
                         ),
                 ),
