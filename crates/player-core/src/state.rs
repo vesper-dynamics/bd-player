@@ -27,6 +27,8 @@ pub struct PlayerState {
     pub queues: Vec<Queue>,
     /// Currently selected queue tab index.
     pub active_queue: usize,
+    // Transport stays bound to the last queue explicitly played, independent of the selected tab.
+    playback_queue: Option<usize>,
     /// Whether the main list shows the current folder or the active queue.
     pub view_mode: ViewMode,
     /// Case-insensitive fuzzy filter over visible folders and tracks.
@@ -51,7 +53,10 @@ impl PlayerState {
     /// Initialize player state from an optional CLI folder or saved session.
     #[must_use]
     pub fn new(initial_folder: Option<PathBuf>) -> Self {
-        let saved = load_session();
+        Self::from_session(initial_folder, load_session())
+    }
+
+    fn from_session(initial_folder: Option<PathBuf>, saved: Option<SavedSession>) -> Self {
         let default_dir = initial_folder
             .or_else(|| saved.as_ref().and_then(|s| s.current_folder.clone()))
             .or_else(dirs::audio_dir)
@@ -72,6 +77,7 @@ impl PlayerState {
             folder_tracks: Vec::new(),
             queues,
             active_queue,
+            playback_queue: None,
             view_mode: ViewMode::Folder,
             search_query: String::new(),
             selected_track_vis: None,
@@ -118,6 +124,33 @@ impl PlayerState {
         &mut self.queues[self.active_queue]
     }
 
+    /// Queue owning the transport, retaining the last explicit playback choice when stopped.
+    #[must_use]
+    pub fn playback_queue_index(&self) -> usize {
+        self.playback_queue.unwrap_or(self.active_queue)
+    }
+
+    /// The transport queue (not necessarily the selected queue).
+    #[must_use]
+    pub fn playback_queue(&self) -> &Queue {
+        &self.queues[self.playback_queue_index()]
+    }
+
+    /// Resume the last explicitly played queue, or start a selected queue/folder when idle.
+    pub fn resume_track(&mut self) -> Option<PathBuf> {
+        let queue_index = self.playback_queue_index();
+        let queue = &self.queues[queue_index];
+        if !queue.tracks.is_empty() {
+            let idx = queue
+                .current_index
+                .filter(|i| *i < queue.tracks.len())
+                .unwrap_or(0);
+            self.play_in_queue(queue_index, idx)
+        } else {
+            self.play_folder_track(0)
+        }
+    }
+
     /// Create a new independent queue tab and switch to it.
     pub fn create_queue(&mut self) {
         let num = self.queues.len() + 1;
@@ -127,26 +160,41 @@ impl PlayerState {
         self.status_message = format!("Created Queue {num}.");
     }
 
-    /// Close a queue tab (always keeping at least one queue).
-    pub fn close_queue(&mut self, idx: usize) {
+    /// Close a queue tab. Returns true when the audio transport must stop.
+    pub fn close_queue(&mut self, idx: usize) -> bool {
         if self.queues.len() <= 1 || idx >= self.queues.len() {
-            return;
+            return false;
         }
+        let stopped = self.playback_queue == Some(idx);
+        self.playback_queue = match self.playback_queue {
+            Some(cur) if cur == idx => None,
+            Some(cur) if cur > idx => Some(cur - 1),
+            other => other,
+        };
         let removed = self.queues.remove(idx);
-        if self.active_queue >= self.queues.len() {
+        if self.active_queue > idx {
+            self.active_queue -= 1;
+        } else if self.active_queue >= self.queues.len() {
             self.active_queue = self.queues.len() - 1;
         }
+        self.selected_track_vis = None;
         self.status_message = format!("Deleted '{}'.", removed.name);
+        stopped
     }
 
-    /// Remove all tracks from the active queue without deleting the queue tab.
-    pub fn clear_active_queue(&mut self) {
+    /// Clear the selected queue. Returns true when the audio transport must stop.
+    pub fn clear_active_queue(&mut self) -> bool {
+        let stopped = self.playback_queue == Some(self.active_queue);
+        if stopped {
+            self.playback_queue = None;
+        }
         let q = self.queue_mut();
         let name = q.name.clone();
         q.tracks.clear();
         q.current_index = None;
         self.selected_track_vis = None;
         self.status_message = format!("Cleared {name}.");
+        stopped
     }
 
     /// Rename the active queue tab (ignores empty/whitespace-only names).
@@ -159,10 +207,11 @@ impl PlayerState {
         self.status_message = format!("Renamed queue to '{trimmed}'.");
     }
 
-    /// Insert one track immediately after the currently playing track in the active queue.
+    /// Insert one track immediately after the transport queue position.
     pub fn enqueue_play_next(&mut self, track: Track) {
         let title = track.title.clone();
-        let q = self.queue_mut();
+        let idx = self.playback_queue_index();
+        let q = &mut self.queues[idx];
         let qname = q.name.clone();
         let insert_at = match q.current_index {
             Some(cur) if cur < q.tracks.len() => cur + 1,
@@ -202,6 +251,7 @@ impl PlayerState {
         let q = self.queue_mut();
         q.tracks = tracks;
         q.current_index = Some(track_idx);
+        self.playback_queue = Some(self.active_queue);
         self.status_message = format!("Playing {}", self.queue().tracks[track_idx].title);
         Some(path)
     }
@@ -218,6 +268,7 @@ impl PlayerState {
         let q = self.queue_mut();
         q.tracks = tracks;
         q.current_index = Some(0);
+        self.playback_queue = Some(self.active_queue);
         self.status_message = format!("Loaded {count} track(s) into {}", self.queue().name);
         Some(first)
     }
@@ -239,22 +290,30 @@ impl PlayerState {
         self.status_message = format!("Added {count} track(s) to {qname}.");
     }
 
-    /// Play a specific index from the active queue.
+    /// Play a specific index from the selected queue, binding the transport to it.
     pub fn play_queue_index(&mut self, idx: usize) -> Option<PathBuf> {
-        let q = self.queue_mut();
-        if idx >= q.tracks.len() {
-            return None;
-        }
-        q.current_index = Some(idx);
-        Some(q.tracks[idx].path.clone())
+        self.play_in_queue(self.active_queue, idx)
     }
 
-    /// Remove a track from the active queue.
-    pub fn remove_from_queue(&mut self, idx: usize) {
-        let q = self.queue_mut();
-        if idx >= q.tracks.len() {
-            return;
+    fn play_in_queue(&mut self, queue_index: usize, idx: usize) -> Option<PathBuf> {
+        let q = self.queues.get_mut(queue_index)?;
+        let path = q.tracks.get(idx)?.path.clone();
+        q.current_index = Some(idx);
+        self.playback_queue = Some(queue_index);
+        Some(path)
+    }
+
+    /// Remove a selected queue track. Returns true if the transport must stop.
+    pub fn remove_from_queue(&mut self, idx: usize) -> bool {
+        if idx >= self.queue().tracks.len() {
+            return false;
         }
+        let stopped = self.playback_queue == Some(self.active_queue)
+            && self.queue().current_index == Some(idx);
+        if stopped {
+            self.playback_queue = None;
+        }
+        let q = self.queue_mut();
         q.tracks.remove(idx);
         q.current_index = match q.current_index {
             Some(_) if q.tracks.is_empty() => None,
@@ -262,18 +321,24 @@ impl PlayerState {
             Some(cur) if cur > idx => Some(cur - 1),
             other => other,
         };
+        self.selected_track_vis = None;
+        stopped
     }
 
-    /// Advance to the next track respecting `shuffle` and `repeat`.
+    /// Advance the transport queue respecting shuffle and repeat; browsing other queues is harmless.
     pub fn next_track(&mut self, auto_advance: bool) -> Option<PathBuf> {
-        let len = self.queue().tracks.len();
+        let queue_index = self.playback_queue_index();
+        let queue = &self.queues[queue_index];
+        let len = queue.tracks.len();
         if len == 0 {
             return None;
         }
-        let cur = self.queue().current_index.unwrap_or(0);
+        let Some(cur) = queue.current_index else {
+            return self.play_in_queue(queue_index, 0);
+        };
 
         if auto_advance && self.repeat == RepeatMode::Track {
-            return self.play_queue_index(cur);
+            return self.play_in_queue(queue_index, cur);
         }
 
         let next_idx = if self.shuffle && len > 1 {
@@ -293,19 +358,23 @@ impl PlayerState {
         } else {
             return None;
         };
-
-        self.play_queue_index(next_idx)
+        self.play_in_queue(queue_index, next_idx)
     }
 
-    /// Go to the previous track in the active queue.
+    /// Go to the previous track in the transport queue.
     pub fn prev_track(&mut self) -> Option<PathBuf> {
-        let len = self.queue().tracks.len();
+        let queue_index = self.playback_queue_index();
+        let queue = &self.queues[queue_index];
+        let len = queue.tracks.len();
         if len == 0 {
             return None;
         }
-        let cur = self.queue().current_index.unwrap_or(0);
-        let prev = if cur > 0 { cur - 1 } else { len - 1 };
-        self.play_queue_index(prev)
+        let prev = match queue.current_index {
+            Some(cur) if cur > 0 => cur - 1,
+            Some(_) => len - 1,
+            None => 0,
+        };
+        self.play_in_queue(queue_index, prev)
     }
 
     /// Current track count in the active view (`Folder` or `Queue`).
@@ -390,6 +459,7 @@ impl PlayerState {
         let q = self.queue_mut();
         q.tracks = tracks;
         q.current_index = Some(0);
+        self.playback_queue = Some(self.active_queue);
         self.status_message = format!("Loaded {count} track(s) into {qname}.");
         Some(first)
     }
@@ -515,7 +585,7 @@ mod tests {
         std::fs::write(dir.path().join("2 - Second.mp3"), b"fake").unwrap();
         std::fs::write(dir.path().join("notes.txt"), b"ignore").unwrap();
 
-        let mut state = PlayerState::new(Some(dir.path().to_path_buf()));
+        let mut state = PlayerState::from_session(Some(dir.path().to_path_buf()), None);
         assert_eq!(state.subfolders.len(), 2);
         assert_eq!(state.subfolders[0].name, "Album A");
         assert_eq!(state.folder_tracks.len(), 2);
@@ -569,5 +639,38 @@ mod tests {
         assert_eq!(state.queue().current_index, None);
         state.close_queue(0);
         assert_eq!(state.queues.len(), 1);
+    }
+    #[test]
+    fn transport_survives_tab_switch_edits_and_queue_index_shift() {
+        let dir = tempdir().unwrap();
+        let mut state = PlayerState::from_session(Some(dir.path().to_path_buf()), None);
+        let track = |name: &str| Track {
+            path: dir.path().join(name),
+            title: name.into(),
+            folder_name: "fixture".into(),
+            format: "WAV".into(),
+            file_size: 0,
+        };
+        state.enqueue_track(track("before"));
+        state.create_queue();
+        state.enqueue_track(track("a"));
+        state.enqueue_track(track("b"));
+        assert!(state.play_queue_index(0).unwrap().ends_with("a"));
+        state.create_queue();
+        state.enqueue_track(track("unrelated"));
+        assert_eq!(state.playback_queue_index(), 1);
+        assert!(state.next_track(true).unwrap().ends_with("b"));
+        assert_eq!(state.active_queue, 2);
+        assert!(state.next_track(true).is_none());
+        assert!(state.prev_track().unwrap().ends_with("a"));
+        assert!(!state.close_queue(0));
+        assert_eq!(state.playback_queue_index(), 0);
+        assert_eq!(state.active_queue, 1);
+        assert!(!state.clear_active_queue());
+        assert_eq!(state.playback_queue().current_track().unwrap().title, "a");
+        state.active_queue = 0;
+        assert!(state.remove_from_queue(0));
+        assert_eq!(state.playback_queue, None);
+        assert_eq!(state.queue().current_track().unwrap().title, "b");
     }
 }

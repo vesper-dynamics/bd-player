@@ -4,7 +4,7 @@ use rodio::{Decoder, OutputStream, Sink, Source};
 use std::fs::File;
 use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex, mpsc, atomic::{AtomicU64, Ordering}};
 use std::thread;
 use std::time::Duration;
 
@@ -13,6 +13,10 @@ use std::time::Duration;
 pub struct AudioSnapshot {
     /// Currently loaded file path, if any.
     pub current_path: Option<PathBuf>,
+    /// Identity of the processed play/stop request; distinct even when replaying the same file.
+    pub request_id: u64,
+    /// Counts successful seeks, used for MPRIS Seeked notifications.
+    pub seek_seq: u64,
     /// True while audio is loaded and actively playing (not paused).
     pub is_playing: bool,
     /// True while audio is loaded and paused.
@@ -30,10 +34,11 @@ pub struct AudioSnapshot {
 }
 
 enum AudioCmd {
-    Play(PathBuf),
+    Play(u64, PathBuf),
     TogglePause,
-    Stop,
-    Seek(Duration),
+    SetPaused(bool),
+    Stop(u64),
+    Seek(u64, Duration),
     SetVolume(f32),
     Shutdown,
 }
@@ -42,6 +47,7 @@ enum AudioCmd {
 pub struct AudioEngine {
     tx: mpsc::Sender<AudioCmd>,
     snapshot: Arc<Mutex<AudioSnapshot>>,
+    next_request: AtomicU64,
 }
 
 impl AudioEngine {
@@ -58,12 +64,14 @@ impl AudioEngine {
 
         thread::spawn(move || audio_loop(rx, snap_bg, vol));
 
-        Self { tx, snapshot }
+        Self { tx, snapshot, next_request: AtomicU64::new(0) }
     }
 
-    /// Start playing `path` immediately.
-    pub fn play(&self, path: PathBuf) {
-        let _ = self.tx.send(AudioCmd::Play(path));
+    /// Start playing `path` immediately and return the request identity.
+    pub fn play(&self, path: PathBuf) -> u64 {
+        let id = self.next_request.fetch_add(1, Ordering::Relaxed) + 1;
+        let _ = self.tx.send(AudioCmd::Play(id, path));
+        id
     }
 
     /// Toggle between playing and paused.
@@ -71,14 +79,26 @@ impl AudioEngine {
         let _ = self.tx.send(AudioCmd::TogglePause);
     }
 
-    /// Stop playback and clear the sink.
-    pub fn stop(&self) {
-        let _ = self.tx.send(AudioCmd::Stop);
+    /// Set pause state explicitly, rather than toggling a possibly stale snapshot.
+    pub fn set_paused(&self, paused: bool) {
+        let _ = self.tx.send(AudioCmd::SetPaused(paused));
+    }
+
+    /// Stop playback and clear the sink; return the request identity.
+    pub fn stop(&self) -> u64 {
+        let id = self.next_request.fetch_add(1, Ordering::Relaxed) + 1;
+        let _ = self.tx.send(AudioCmd::Stop(id));
+        id
     }
 
     /// Seek to an absolute position within the current track.
     pub fn seek(&self, pos: Duration) {
-        let _ = self.tx.send(AudioCmd::Seek(pos));
+        self.seek_for_request(self.snapshot().request_id, pos);
+    }
+
+    /// Seek only if the audio thread still owns the specified playback identity.
+    pub fn seek_for_request(&self, request_id: u64, pos: Duration) {
+        let _ = self.tx.send(AudioCmd::Seek(request_id, pos));
     }
 
     /// Set playback volume (`0.0..=1.0`).
@@ -106,46 +126,35 @@ fn audio_loop(rx: mpsc::Receiver<AudioCmd>, snapshot: Arc<Mutex<AudioSnapshot>>,
     let mut loaded_duration: Option<Duration> = None;
     let mut was_active = false;
     let mut finished_seq: u64 = 0;
+    let mut request_id = 0;
+    let mut seek_seq = 0u64;
 
     loop {
         match rx.recv_timeout(Duration::from_millis(80)) {
             Ok(AudioCmd::Shutdown) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
-            Ok(AudioCmd::Play(path)) => {
-                if stream_pair.is_none() {
-                    match OutputStream::try_default() {
-                        Ok(pair) => stream_pair = Some(pair),
-                        Err(err) => {
-                            if let Ok(mut s) = snapshot.lock() {
-                                s.last_error = Some(format!("Audio device error: {err}"));
-                            }
-                            continue;
-                        }
+            Ok(AudioCmd::Play(id, path)) => {
+                request_id = id;
+                if let Some(old) = sink.take() { old.stop(); }
+                loaded_path = None;
+                loaded_duration = None;
+                was_active = false;
+                let result = (|| {
+                    if stream_pair.is_none() {
+                        stream_pair = Some(OutputStream::try_default().map_err(|err| format!("Audio device error: {err}"))?);
                     }
-                }
-                let Some((_, ref handle)) = stream_pair else {
-                    continue;
-                };
-                if let Some(old) = sink.take() {
-                    old.stop();
-                }
-
-                match open_and_decode(&path, handle, volume) {
+                    let (_, handle) = stream_pair.as_ref().expect("audio stream");
+                    open_and_decode(&path, handle, volume)
+                })();
+                match result {
                     Ok((new_sink, dur)) => {
                         sink = Some(new_sink);
                         loaded_path = Some(path);
                         loaded_duration = dur;
                         was_active = true;
-                        if let Ok(mut s) = snapshot.lock() {
-                            s.last_error = None;
-                        }
+                        if let Ok(mut s) = snapshot.lock() { s.last_error = None; }
                     }
                     Err(err) => {
-                        was_active = false;
-                        if let Ok(mut s) = snapshot.lock() {
-                            s.last_error = Some(err);
-                            s.is_playing = false;
-                            s.is_paused = false;
-                        }
+                        if let Ok(mut s) = snapshot.lock() { s.last_error = Some(err); }
                     }
                 }
             }
@@ -158,20 +167,29 @@ fn audio_loop(rx: mpsc::Receiver<AudioCmd>, snapshot: Arc<Mutex<AudioSnapshot>>,
                     }
                 }
             }
-            Ok(AudioCmd::Stop) => {
+            Ok(AudioCmd::SetPaused(paused)) => {
+                if let Some(ref s) = sink {
+                    if paused { s.pause(); } else { s.play(); }
+                }
+            }
+            Ok(AudioCmd::Stop(id)) => {
+                request_id = id;
                 if let Some(old) = sink.take() {
                     old.stop();
                 }
                 loaded_path = None;
                 loaded_duration = None;
                 was_active = false;
+                if let Ok(mut s) = snapshot.lock() { s.last_error = None; }
             }
-            Ok(AudioCmd::Seek(pos)) => {
-                if let Some(ref s) = sink
-                    && let Err(err) = s.try_seek(pos)
-                    && let Ok(mut snap) = snapshot.lock()
-                {
-                    snap.last_error = Some(format!("Seek failed: {err}"));
+            Ok(AudioCmd::Seek(id, pos)) => {
+                if id == request_id && let Some(ref s) = sink && !s.empty() {
+                    match s.try_seek(pos) {
+                        Ok(()) => seek_seq = seek_seq.saturating_add(1),
+                        Err(err) => if let Ok(mut snap) = snapshot.lock() {
+                            snap.last_error = Some(format!("Seek failed: {err}"));
+                        }
+                    }
                 }
             }
             Ok(AudioCmd::SetVolume(vol)) => {
@@ -201,6 +219,8 @@ fn audio_loop(rx: mpsc::Receiver<AudioCmd>, snapshot: Arc<Mutex<AudioSnapshot>>,
                 snap.is_playing = !s.empty() && !s.is_paused();
                 snap.volume = volume;
                 snap.finished_seq = finished_seq;
+                snap.request_id = request_id;
+                snap.seek_seq = seek_seq;
             }
         } else if let Ok(mut snap) = snapshot.lock() {
             snap.current_path = None;
@@ -210,6 +230,8 @@ fn audio_loop(rx: mpsc::Receiver<AudioCmd>, snapshot: Arc<Mutex<AudioSnapshot>>,
             snap.is_playing = false;
             snap.volume = volume;
             snap.finished_seq = finished_seq;
+            snap.request_id = request_id;
+            snap.seek_seq = seek_seq;
         }
     }
 }

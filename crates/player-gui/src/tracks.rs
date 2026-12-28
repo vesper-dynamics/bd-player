@@ -97,6 +97,14 @@ pub fn render_tracks_pane(
                         .items_center()
                         .gap_2()
                         .child(div().w(px(240.)).child(view_ref.search_field.clone()))
+                        .when(!view_ref.state.search_query.is_empty(), |d| {
+                            d.child(
+                                button_variant("btn-clear-search", "×", ButtonVariant::Ghost)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.clear_search(cx);
+                                    })),
+                            )
+                        })
                         .child(
                             div()
                                 .text_size(px(11.5))

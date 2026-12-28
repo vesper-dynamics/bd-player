@@ -4,8 +4,8 @@ use crate::app::PlayerView;
 use crate::scrollbar::render_scrollbar;
 use bd_gui::{ButtonVariant, Role, button_variant, color};
 use gpui::{
-    Context, Div, FontWeight, SharedString, UniformListScrollHandle, div, prelude::*, px,
-    uniform_list,
+    Context, Div, FontWeight, ObjectFit, SharedString, UniformListScrollHandle, div, img,
+    prelude::*, px, uniform_list,
 };
 
 /// Render the left folder browser pane.
@@ -180,4 +180,30 @@ pub fn render_sidebar(
                     cx,
                 )),
         )
+        // Square album art preview card at the bottom of the sidebar when artwork is loaded
+        .when_some(view_ref.current_art.clone(), |d, art| {
+            d.child(
+                div()
+                    .id("sidebar-art-preview")
+                    .flex_none()
+                    .p_3()
+                    .border_t_1()
+                    .border_color(color(Role::Border))
+                    .bg(color(Role::Raised))
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.jump_to_playing(cx);
+                    }))
+                    .child(
+                        div()
+                            .w(px(254.))
+                            .h(px(254.))
+                            .rounded_md()
+                            .overflow_hidden()
+                            .border_1()
+                            .border_color(color(Role::Border))
+                            .child(img(art).w_full().h_full().object_fit(ObjectFit::Cover)),
+                    ),
+            )
+        })
 }

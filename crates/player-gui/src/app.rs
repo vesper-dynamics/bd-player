@@ -46,7 +46,12 @@ pub struct PlayerView {
     pub seek_bounds: Rc<Cell<Bounds<Pixels>>>,
     /// True while the user is dragging the seek bar thumb.
     pub dragging_seek: Rc<Cell<bool>>,
+    /// Cached layout bounds of the volume slider for smooth click/drag adjustment.
+    pub vol_bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// True while the user is dragging the volume slider thumb.
+    pub dragging_vol: Rc<Cell<bool>>,
     art_loaded_for: Option<PathBuf>,
+    last_window_title: String,
     last_finished_seq: u64,
     focus: FocusHandle,
     folder_scroll: UniformListScrollHandle,
@@ -99,7 +104,7 @@ impl PlayerView {
         })
         .detach();
 
-        Self {
+        let mut view = Self {
             state,
             audio,
             audio_snap,
@@ -111,12 +116,31 @@ impl PlayerView {
             track_scrollbar: ScrollbarState::new(),
             seek_bounds: Rc::new(Cell::new(Bounds::default())),
             dragging_seek: Rc::new(Cell::new(false)),
+            vol_bounds: Rc::new(Cell::new(Bounds::default())),
+            dragging_vol: Rc::new(Cell::new(false)),
             art_loaded_for: None,
+            last_window_title: "bd-player".to_string(),
             last_finished_seq: 0,
             focus,
             folder_scroll: UniformListScrollHandle::new(),
             track_scroll: UniformListScrollHandle::new(),
+        };
+
+        // Preload art and scroll to last active track from saved session so Space resumes immediately.
+        if let Some(last_path) = view.state.queue().current_track().map(|t| t.path.clone()) {
+            view.load_artwork_for(Some(last_path.clone()));
+            if let Some(idx) = view
+                .state
+                .folder_tracks
+                .iter()
+                .position(|t| t.path == last_path)
+            {
+                view.state.selected_track_vis = Some(idx);
+                view.track_scroll
+                    .scroll_to_item(idx, ScrollStrategy::Center);
+            }
         }
+        view
     }
 
     fn poll_audio(&mut self, cx: &mut Context<Self>) {
@@ -147,6 +171,10 @@ impl PlayerView {
 
     fn refresh_artwork(&mut self) {
         let next_path = self.audio_snap.current_path.clone();
+        self.load_artwork_for(next_path);
+    }
+
+    fn load_artwork_for(&mut self, next_path: Option<PathBuf>) {
         if next_path == self.art_loaded_for {
             return;
         }
@@ -160,6 +188,87 @@ impl PlayerView {
             };
             Arc::new(Image::from_bytes(fmt, art.bytes))
         });
+    }
+
+    /// Clear the active fuzzy filter and reset search field text.
+    pub fn clear_search(&mut self, cx: &mut Context<Self>) {
+        self.search_field.update(cx, |field, cx| {
+            let _ = field.set_text("", cx);
+        });
+        self.state.set_search(String::new());
+        cx.notify();
+    }
+
+    /// Scroll directly to the currently playing (or active) track in the visible list.
+    pub fn jump_to_playing(&mut self, cx: &mut Context<Self>) {
+        let target_path = self
+            .audio_snap
+            .current_path
+            .clone()
+            .or_else(|| self.state.queue().current_track().map(|t| t.path.clone()));
+        let Some(path) = target_path else {
+            return;
+        };
+
+        // Clear filter if the playing track is currently hidden by a search query.
+        let in_folder = self.state.folder_tracks.iter().position(|t| t.path == path);
+        let in_queue = self
+            .state
+            .queue()
+            .tracks
+            .iter()
+            .position(|t| t.path == path);
+
+        let track_idx = match self.state.view_mode {
+            ViewMode::Folder => {
+                if let Some(idx) = in_folder {
+                    idx
+                } else if let Some(idx) = in_queue {
+                    self.state.view_mode = ViewMode::Queue;
+                    idx
+                } else {
+                    return;
+                }
+            }
+            ViewMode::Queue => {
+                if let Some(idx) = in_queue {
+                    idx
+                } else if let Some(idx) = in_folder {
+                    self.state.view_mode = ViewMode::Folder;
+                    idx
+                } else {
+                    return;
+                }
+            }
+        };
+
+        let vis_idx = if let Some(indices) = self.state.filtered_track_indices() {
+            if let Some(pos) = indices.iter().position(|&i| i == track_idx) {
+                pos
+            } else {
+                self.clear_search(cx);
+                track_idx
+            }
+        } else {
+            track_idx
+        };
+
+        self.state.selected_track_vis = Some(vis_idx);
+        self.track_scroll
+            .scroll_to_item(vis_idx, ScrollStrategy::Center);
+        cx.notify();
+    }
+
+    /// Set playback volume directly (`0.0..=1.0`) from the smooth volume slider.
+    pub fn set_volume(&mut self, vol: f32, persist: bool, cx: &mut Context<Self>) {
+        let clamped = vol.clamp(0.0, 1.0);
+        self.state.muted_restore_vol = None;
+        self.state.volume = clamped;
+        self.audio.set_volume(clamped);
+        if persist {
+            self.state.save_session();
+        }
+        cx.notify();
     }
 
     /// Open a native OS folder picker dialog and navigate to the selected directory.
@@ -446,6 +555,7 @@ impl PlayerView {
             "left" => self.seek_relative(-5, cx),
             "n" => self.play_next(false, cx),
             "p" => self.play_prev(cx),
+            "c" => self.jump_to_playing(cx),
             "m" => {
                 let vol = self.state.toggle_mute();
                 self.audio.set_volume(vol);
@@ -536,6 +646,17 @@ impl PlayerView {
 
 impl gpui::Render for PlayerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let desired_title = match self.state.queue().current_track() {
+            Some(t) if self.audio_snap.is_playing || self.audio_snap.is_paused => {
+                format!("{} — bd-player", t.title)
+            }
+            _ => "bd-player".to_string(),
+        };
+        if desired_title != self.last_window_title {
+            window.set_window_title(&desired_title);
+            self.last_window_title = desired_title;
+        }
+
         div()
             .id("bd-player-root")
             .track_focus(&self.focus)
@@ -572,7 +693,9 @@ impl gpui::Render for PlayerView {
                     .text_size(px(11.))
                     .text_color(color(Role::Muted))
                     .child(SharedString::from(self.state.status_message.clone()))
-                    .child("Space: Play/Pause · ←/→: Seek ±5s · N/P: Next/Prev · M: Mute"),
+                    .child(
+                        "Space: Play/Pause · ←/→: Seek ±5s · N/P: Next/Prev · C: Current · M: Mute",
+                    ),
             )
             .children(bd_gui::resize_grips(window))
     }

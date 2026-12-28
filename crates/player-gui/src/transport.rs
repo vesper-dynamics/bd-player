@@ -101,14 +101,23 @@ pub fn render_transport(view: &PlayerView, cx: &mut Context<PlayerView>) -> Div 
                 .items_center()
                 .justify_between()
                 .gap_4()
-                // Album art + track info
+                // Album art + track info (click to jump directly to playing track)
                 .child(
                     div()
+                        .id("now-playing-jump")
                         .w(px(320.))
+                        .px_1()
+                        .py(px(2.))
+                        .rounded_md()
                         .flex()
                         .items_center()
                         .gap_3()
                         .overflow_hidden()
+                        .cursor_pointer()
+                        .hover(|d| d.bg(color(Role::Hover)))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.jump_to_playing(cx);
+                        }))
                         .child(if let Some(ref art) = view.current_art {
                             div()
                                 .w(px(44.))
@@ -239,21 +248,14 @@ pub fn render_transport(view: &PlayerView, cx: &mut Context<PlayerView>) -> Div 
                             })),
                         )
                         .child(
-                            button_variant("btn-vol-down", "−", ButtonVariant::Ghost).on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.adjust_volume(-0.1, cx);
-                                }),
-                            ),
-                        )
-                        .child(
                             button_variant(
                                 "btn-mute",
                                 if vol_pct == 0 {
-                                    "Muted".to_string()
+                                    "🔇 Muted".to_string()
                                 } else {
-                                    format!("Vol {vol_pct}%")
+                                    format!("🔊 {vol_pct}%")
                                 },
-                                ButtonVariant::Secondary,
+                                ButtonVariant::Ghost,
                             )
                             .on_click(cx.listener(|this, _, _, cx| {
                                 let vol = this.state.toggle_mute();
@@ -261,13 +263,7 @@ pub fn render_transport(view: &PlayerView, cx: &mut Context<PlayerView>) -> Div 
                                 cx.notify();
                             })),
                         )
-                        .child(
-                            button_variant("btn-vol-up", "+", ButtonVariant::Ghost).on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.adjust_volume(0.1, cx);
-                                }),
-                            ),
-                        ),
+                        .child(render_volume_slider(view, view.state.volume, cx)),
                 ),
         )
         // Error banner if audio device or decode reported an error
@@ -390,6 +386,112 @@ fn render_seek_bar(
                         window
                             .paint_quad(fill(knob_bounds, color(Role::Body)).corner_radii(px(6.)));
                     }
+                },
+            )
+            .size_full(),
+        )
+}
+
+fn render_volume_slider(
+    view: &PlayerView,
+    volume: f32,
+    cx: &mut Context<PlayerView>,
+) -> Stateful<Div> {
+    let bounds_prepaint = view.vol_bounds.clone();
+    let bounds_down = view.vol_bounds.clone();
+    let bounds_move = view.vol_bounds.clone();
+    let dragging_down = view.dragging_vol.clone();
+    let dragging_move = view.dragging_vol.clone();
+    let dragging_up = view.dragging_vol.clone();
+    let dragging_up_out = view.dragging_vol.clone();
+
+    div()
+        .id("volume-slider-track")
+        .w(px(96.))
+        .h(px(18.))
+        .cursor_pointer()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, event: &MouseDownEvent, _window, cx| {
+                let bounds = bounds_down.get();
+                let w = f32::from(bounds.size.width);
+                if w <= 1.0 {
+                    return;
+                }
+                dragging_down.set(true);
+                let frac = ((f32::from(event.position.x) - f32::from(bounds.origin.x)) / w)
+                    .clamp(0.0, 1.0);
+                this.set_volume(frac, false, cx);
+            }),
+        )
+        .on_mouse_move(
+            cx.listener(move |this, event: &MouseMoveEvent, _window, cx| {
+                if !dragging_move.get() {
+                    return;
+                }
+                if event.pressed_button != Some(MouseButton::Left) {
+                    dragging_move.set(false);
+                    return;
+                }
+                let bounds = bounds_move.get();
+                let w = f32::from(bounds.size.width);
+                if w <= 1.0 {
+                    return;
+                }
+                let frac = ((f32::from(event.position.x) - f32::from(bounds.origin.x)) / w)
+                    .clamp(0.0, 1.0);
+                this.set_volume(frac, false, cx);
+            }),
+        )
+        .on_mouse_up(
+            MouseButton::Left,
+            cx.listener(move |this, _event: &MouseUpEvent, _window, cx| {
+                if dragging_up.replace(false) {
+                    this.state.save_session();
+                    cx.notify();
+                }
+            }),
+        )
+        .on_mouse_up_out(
+            MouseButton::Left,
+            cx.listener(move |this, _event: &MouseUpEvent, _window, cx| {
+                if dragging_up_out.replace(false) {
+                    this.state.save_session();
+                    cx.notify();
+                }
+            }),
+        )
+        .child(
+            canvas(
+                move |bounds, _window, _cx| {
+                    bounds_prepaint.set(bounds);
+                },
+                move |bounds, (), window, _cx| {
+                    let track_h = px(5.);
+                    let track_y = bounds.origin.y + (bounds.size.height - track_h) * 0.5;
+                    let track_bounds = Bounds::new(
+                        point(bounds.origin.x, track_y),
+                        size(bounds.size.width, track_h),
+                    );
+                    window
+                        .paint_quad(fill(track_bounds, color(Role::Raised)).corner_radii(px(2.5)));
+
+                    let clamped = volume.clamp(0.0, 1.0);
+                    let fill_w = bounds.size.width * clamped;
+                    if fill_w > px(0.5) {
+                        let fill_bounds =
+                            Bounds::new(point(bounds.origin.x, track_y), size(fill_w, track_h));
+                        window.paint_quad(
+                            fill(fill_bounds, color(Role::Accent)).corner_radii(px(2.5)),
+                        );
+                    }
+
+                    let knob = px(11.);
+                    let knob_x = (bounds.origin.x + fill_w - knob * 0.5)
+                        .clamp(bounds.origin.x, bounds.origin.x + bounds.size.width - knob);
+                    let knob_y = bounds.origin.y + (bounds.size.height - knob) * 0.5;
+                    let knob_bounds = Bounds::new(point(knob_x, knob_y), size(knob, knob));
+                    window.paint_quad(fill(knob_bounds, color(Role::Body)).corner_radii(px(5.5)));
                 },
             )
             .size_full(),

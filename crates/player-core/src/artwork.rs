@@ -1,7 +1,7 @@
-//! Embedded album artwork extraction (ID3v2 `APIC` + FLAC `PICTURE` + folder cover fallback).
+//! Embedded album artwork extraction (ID3v2 `APIC`, FLAC `PICTURE`, MP4/M4A `covr`, and folder covers).
 
 use std::fs::File;
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 /// Detected image container format for extracted album artwork.
@@ -26,10 +26,16 @@ pub struct AlbumArt {
     pub bytes: Vec<u8>,
 }
 
-/// Load album art for `audio_path`: checks embedded ID3v2 `APIC` first, then folder cover files.
+/// Load album art for `audio_path`: checks ID3v2 `APIC`, FLAC `PICTURE`, MP4 `covr`, then folder covers.
 #[must_use]
 pub fn load_album_art(audio_path: &Path) -> Option<AlbumArt> {
     if let Some(art) = extract_id3v2_apic(audio_path) {
+        return Some(art);
+    }
+    if let Some(art) = extract_flac_picture(audio_path) {
+        return Some(art);
+    }
+    if let Some(art) = extract_mp4_covr(audio_path) {
         return Some(art);
     }
     load_folder_cover(audio_path)
@@ -145,6 +151,116 @@ fn parse_apic_payload(payload: &[u8]) -> Option<AlbumArt> {
     })
 }
 
+fn extract_flac_picture(path: &Path) -> Option<AlbumArt> {
+    let mut file = File::open(path).ok()?;
+    let mut magic = [0u8; 4];
+    file.read_exact(&mut magic).ok()?;
+    if &magic != b"fLaC" {
+        return None;
+    }
+
+    loop {
+        let mut hdr = [0u8; 4];
+        file.read_exact(&mut hdr).ok()?;
+        let is_last = (hdr[0] & 0x80) != 0;
+        let block_type = hdr[0] & 0x7F;
+        let block_len = ((hdr[1] as usize) << 16) | ((hdr[2] as usize) << 8) | (hdr[3] as usize);
+
+        if block_type == 6 && block_len <= 16 * 1024 * 1024 {
+            let mut block = vec![0u8; block_len];
+            file.read_exact(&mut block).ok()?;
+            if let Some(art) = parse_flac_picture_block(&block) {
+                return Some(art);
+            }
+        } else {
+            file.seek(SeekFrom::Current(block_len as i64)).ok()?;
+        }
+
+        if is_last {
+            break;
+        }
+    }
+    None
+}
+
+fn parse_flac_picture_block(block: &[u8]) -> Option<AlbumArt> {
+    // 4B picture type + 4B mime_len + mime + 4B desc_len + desc + 16B dims + 4B data_len + data
+    if block.len() < 32 {
+        return None;
+    }
+    let mut pos = 4usize;
+    let mime_len = u32::from_be_bytes(block.get(pos..pos + 4)?.try_into().ok()?) as usize;
+    pos = pos.checked_add(4)?.checked_add(mime_len)?;
+    let desc_len = u32::from_be_bytes(block.get(pos..pos + 4)?.try_into().ok()?) as usize;
+    pos = pos.checked_add(4)?.checked_add(desc_len)?.checked_add(16)?;
+    let data_len = u32::from_be_bytes(block.get(pos..pos + 4)?.try_into().ok()?) as usize;
+    pos = pos.checked_add(4)?;
+    let img_bytes = block.get(pos..pos.checked_add(data_len)?)?;
+    let format = detect_art_format(img_bytes)?;
+    Some(AlbumArt {
+        format,
+        bytes: img_bytes.to_vec(),
+    })
+}
+
+fn extract_mp4_covr(path: &Path) -> Option<AlbumArt> {
+    let ext = path.extension().and_then(|e| e.to_str())?;
+    if !ext.eq_ignore_ascii_case("m4a") && !ext.eq_ignore_ascii_case("mp4") {
+        return None;
+    }
+    let mut file = File::open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    // Guard against huge files by scanning up to 32 MiB of top-level atoms.
+    let file_len = meta.len().min(32 * 1024 * 1024) as usize;
+    let mut buf = vec![0u8; file_len];
+    file.read_exact(&mut buf).ok()?;
+    find_mp4_covr(&buf)
+}
+
+fn find_mp4_covr(data: &[u8]) -> Option<AlbumArt> {
+    let moov = find_atom(data, b"moov")?;
+    let udta = find_atom(moov, b"udta")?;
+    let meta = find_atom(udta, b"meta")?;
+    // `meta` is a FullBox (4-byte version + flags before child atoms).
+    let meta_children = meta.get(4..)?;
+    let ilst = find_atom(meta_children, b"ilst")?;
+    let covr = find_atom(ilst, b"covr")?;
+    let data_atom = find_atom(covr, b"data")?;
+    // `data` atom payload starts with 8 bytes (4B type indicator + 4B locale).
+    let img_bytes = data_atom.get(8..)?;
+    let format = detect_art_format(img_bytes)?;
+    Some(AlbumArt {
+        format,
+        bytes: img_bytes.to_vec(),
+    })
+}
+
+fn find_atom<'a>(mut slice: &'a [u8], target: &[u8; 4]) -> Option<&'a [u8]> {
+    while slice.len() >= 8 {
+        let size = u32::from_be_bytes(slice[0..4].try_into().ok()?) as usize;
+        let kind = &slice[4..8];
+        let (header_len, atom_len) = if size == 1 {
+            if slice.len() < 16 {
+                return None;
+            }
+            let ext = u64::from_be_bytes(slice[8..16].try_into().ok()?) as usize;
+            (16, ext)
+        } else if size == 0 {
+            (8, slice.len())
+        } else {
+            (8, size)
+        };
+        if atom_len < header_len || atom_len > slice.len() {
+            return None;
+        }
+        if kind == target {
+            return Some(&slice[header_len..atom_len]);
+        }
+        slice = &slice[atom_len..];
+    }
+    None
+}
+
 fn load_folder_cover(audio_path: &Path) -> Option<AlbumArt> {
     let dir = audio_path.parent()?;
     const CANDIDATES: &[&str] = &[
@@ -201,5 +317,44 @@ mod tests {
         let art = parse_apic_payload(&payload).expect("should parse jpeg");
         assert_eq!(art.format, ArtFormat::Jpeg);
         assert_eq!(art.bytes, vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10]);
+    }
+
+    #[test]
+    fn parses_flac_picture_png_block() {
+        let png = b"\x89PNG\r\n\x1A\n\x00\x00";
+        let mut block = Vec::new();
+        block.extend_from_slice(&3u32.to_be_bytes()); // front cover
+        block.extend_from_slice(&9u32.to_be_bytes());
+        block.extend_from_slice(b"image/png");
+        block.extend_from_slice(&0u32.to_be_bytes()); // empty desc
+        block.extend_from_slice(&[0u8; 16]); // dimensions/depth/colors
+        block.extend_from_slice(&(png.len() as u32).to_be_bytes());
+        block.extend_from_slice(png);
+
+        let art = parse_flac_picture_block(&block).expect("should parse flac png");
+        assert_eq!(art.format, ArtFormat::Png);
+        assert_eq!(art.bytes, png);
+    }
+
+    #[test]
+    fn parses_mp4_covr_jpeg_atom() {
+        fn atom(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
+            let mut out = ((body.len() + 8) as u32).to_be_bytes().to_vec();
+            out.extend_from_slice(kind);
+            out.extend_from_slice(body);
+            out
+        }
+        let jpg = &[0xFFu8, 0xD8, 0xFF, 0xE0];
+        let mut data_body = vec![0u8; 8];
+        data_body.extend_from_slice(jpg);
+        let covr = atom(b"covr", &atom(b"data", &data_body));
+        let ilst = atom(b"ilst", &covr);
+        let mut meta_body = vec![0u8; 4];
+        meta_body.extend_from_slice(&ilst);
+        let moov = atom(b"moov", &atom(b"udta", &atom(b"meta", &meta_body)));
+
+        let art = find_mp4_covr(&moov).expect("should parse mp4 covr");
+        assert_eq!(art.format, ArtFormat::Jpeg);
+        assert_eq!(art.bytes, jpg);
     }
 }
