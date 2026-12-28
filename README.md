@@ -1,43 +1,63 @@
+<img src="assets/icons/hicolor/256x256/apps/org.babydragon.player.png" alt="Baby Dragon Player icon" width="96" height="96">
+
 # bd-player
 
-A fast, 100% offline, folder-first Rust & GPUI music player with multiple independent queues (inspired by Musicolet).
+**Your music, your folders, your queues.**
 
-**Status:** `0.5.0-dev` · Linux (Wayland & X11) · Pure Rust · `#![forbid(unsafe_code)]` · `#![deny(missing_docs)]`
+A native, offline Rust music player for the [Baby Dragon suite](https://github.com/vesper-dynamics/baby-dragon). Browse your own directory tree, keep independent listening queues, and control playback without a library database or online metadata service.
+
+`0.5.0-dev` · Linux (Wayland & X11) · Rust / GPUI · [MIT](LICENSE)
+
+[Build and run](#build-and-run) · [Controls and appearance](#controls-and-appearance) · [Media keys](#media-keys-and-desktop-integration) · [Development](#development)
 
 ## Highlights
 
-- **Zero-database folder browser:** Navigate your real directory tree on disk instantly—no indexing wait, no forced artist/album scraping.
-- **Multiple independent queues:** Open as many queue tabs as you want (`Queue 1`, `Queue 2`, `+ New Queue`) without losing your place.
-- **Pure-Rust audio playback:** Decodes MP3, FLAC, OGG, Opus, WAV, and M4A natively via `rodio` + `symphonia` on a dedicated audio thread.
-- **Session persistence:** Remembers your last folder, queues, volume, shuffle, and repeat settings in `~/.config/bd-player/session.json`.
-- **Keyboard shortcuts:** `Space` (play/pause), `←`/`→` (seek ±5s), `N`/`P` (next/prev), `M` (mute).
+- **Folder-first browser:** Navigate your real directory tree without waiting for a library index or artist/album scraping.
+- **Independent queues:** Create, rename, reorder and manage queue tabs without interrupting your current playback. Play Next inserts into the transport's queue.
+- **Native audio engine:** A dedicated Rust thread uses `rodio` and `symphonia` for supported MP3, FLAC, Ogg Vorbis, WAV, AAC and M4A tracks. Folder discovery also recognizes Opus files; successful playback depends on decoder support.
+- **Artwork:** Displays embedded ID3v2 APIC, FLAC PICTURE, MP4/M4A cover images, or local folder covers when available.
+- **Session persistence:** Remembers the last folder, queues, volume, shuffle and repeat settings in `~/.config/bd-player/session.json` (or XDG_CONFIG_HOME).
+- **Shared appearance and MPRIS2:** Follow Baby Dragon's live theme selection and use compatible desktop media controls.
 
-## Workspace layout
+## Build and run
 
-| Crate | Path | Responsibility |
-|---|---|---|
-| `bd-player-core` | [crates/player-core](crates/player-core/src/lib.rs) | Folder browser, multi-queue state machine, session persistence, and `rodio` audio engine. |
-| `bd-player` | [crates/player-gui](crates/player-gui/src/lib.rs) | Native GPUI desktop interface built on `bd-gui` and `bd-theme`. |
+Requires Linux, the pinned Rust toolchain (`1.100.1`), the GPUI Linux development libraries, and ALSA development headers for audio. Baby Dragon libraries are local sibling checkouts rather than crates.io releases.
 
-## Try it
-
-Use Rust `1.100.1` on Linux with sibling Baby Dragon checkouts (`../bd-gui`, `../bd-theme`).
+From a shared workspace directory, clone these repositories next to each other (skip any you already have):
 
 ```sh
+for repo in bd-theme bd-search bd-ui bd-editor bd-gui bd-player; do
+    git clone "https://github.com/vesper-dynamics/${repo}.git"
+done
+cd bd-player
 cargo run --release --locked -p bd-player -- /path/to/your/music
 ```
 
-Run `./scripts/check` to execute formatting, Clippy, tests, rustdoc, and `--help` smoke checks.
+For an optional desktop launcher, first build the release binary, then explicitly run the bundled installer:
+
+```sh
+cargo build --release --locked -p bd-player
+./scripts/install-desktop
+```
+
+The installer creates or updates a binary symlink in `~/.local/bin` and installs the [desktop entry](assets/org.babydragon.player.desktop) and hicolor icons into your user data directory. Ensure `~/.local/bin` is on your PATH. It does not install a system service.
+
+## Controls and appearance
+
+| Shortcut | Action |
+| --- | --- |
+| Space | Play / pause |
+| ← / → | Seek backward / forward 5 seconds |
+| N / P | Next / previous track |
+| M | Mute / unmute |
+| / or Ctrl+F | Focus fuzzy folder and track search |
+| J / K or ↑ / ↓ | Navigate visible tracks |
 
 Click the theme name in the title bar to cycle through all twelve shared Baby Dragon desktop themes.
 
-The theme switcher follows the shared Baby Dragon appearance setting. A
-deliberate theme selection updates `~/.config/baby-dragon/settings.json`
-(or XDG_CONFIG_HOME) and repaints other running updated GUI applications.
-No settings file is created on startup. Older running binaries must be restarted
-once to opt in to live synchronization.
+The theme switcher follows the shared Baby Dragon appearance setting. A deliberate theme selection updates `~/.config/baby-dragon/settings.json` (or XDG_CONFIG_HOME) and repaints other running updated GUI applications. No shared theme settings file is created on startup. Older running binaries must be restarted once to opt in to live synchronization.
 
-### Media keys and desktop integration
+## Media keys and desktop integration
 
 When launched with an explicit `DBUS_SESSION_BUS_ADDRESS`, the player publishes the
 standard MPRIS2 service `org.mpris.MediaPlayer2.bd_player` at
@@ -62,3 +82,18 @@ playing a track in another queue binds the transport to that queue.
 The private D-Bus tests exercise metadata, transport requests and property/seek
 signals using synthetic snapshots. They do not launch the GUI, play music, claim
 a host bus service, or change the user's current player.
+
+## Development
+
+| Crate | Responsibility |
+| --- | --- |
+| [bd-player-core](crates/player-core/) | Folder browser, multi-queue state machine, session persistence and audio engine. No GUI dependencies. |
+| [bd-player](crates/player-gui/) | Native GPUI interface and MPRIS2 bridge, built on [bd-gui](https://github.com/vesper-dynamics/bd-gui) and [bd-theme](https://github.com/vesper-dynamics/bd-theme). |
+
+```sh
+./scripts/check
+```
+
+The check runs formatting, strict Clippy, tests, rustdoc and the CLI help smoke check. The MPRIS2 integration test uses an isolated `dbus-daemon` and synthetic playback snapshots rather than your music or active desktop. The workspace forbids unsafe code and requires public API documentation.
+
+Inspired by Musicolet's multi-queue workflow. Distributed under the [MIT license](LICENSE).
