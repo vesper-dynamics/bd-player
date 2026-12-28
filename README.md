@@ -16,7 +16,7 @@ A native, offline Rust music player for the [Baby Dragon suite](https://github.c
 - **Independent queues:** Create, rename, reorder and manage queue tabs without interrupting your current playback. Play Next inserts into the transport's queue.
 - **Native audio engine:** A dedicated Rust thread uses `rodio` and `symphonia` for supported MP3, FLAC, Ogg Vorbis, WAV, AAC and M4A tracks. Folder discovery also recognizes Opus files; successful playback depends on decoder support.
 - **Artwork:** Displays embedded ID3v2 APIC, FLAC PICTURE, MP4/M4A cover images, or local folder covers when available.
-- **Session persistence:** Remembers the last folder, queues, volume, shuffle and repeat settings in `~/.config/bd-player/session.json` (or XDG_CONFIG_HOME).
+- **Session persistence:** Remembers the last folder, queues, volume, shuffle and repeat settings in `~/.config/bd-player/session.json` (or XDG_CONFIG_HOME). One background writer coalesces pending snapshots and atomically replaces the file; no shared predictable temporary filename.
 - **Shared appearance and MPRIS2:** Follow Baby Dragon's live theme selection and use compatible desktop media controls.
 
 ## Build and run

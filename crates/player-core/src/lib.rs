@@ -5,6 +5,7 @@ pub mod artwork;
 pub mod audio;
 pub mod library;
 pub mod model;
+mod session;
 pub mod state;
 
 pub use artwork::{AlbumArt, ArtFormat, load_album_art};

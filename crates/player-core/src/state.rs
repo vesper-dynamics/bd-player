@@ -496,18 +496,7 @@ impl PlayerState {
             shuffle: self.shuffle,
             repeat: self.repeat,
         };
-        // Write compact JSON on a background thread so saving 15k+ track queues never hitches UI.
-        std::thread::spawn(move || {
-            if let Some(parent) = path.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            if let Ok(json) = serde_json::to_string(&session) {
-                let tmp = path.with_extension("json.tmp");
-                if std::fs::write(&tmp, json).is_ok() {
-                    let _ = std::fs::rename(&tmp, &path);
-                }
-            }
-        });
+        crate::session::enqueue(path, session);
     }
 }
 
