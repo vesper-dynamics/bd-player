@@ -4,7 +4,11 @@ use rodio::{Decoder, OutputStream, Sink, Source};
 use std::fs::File;
 use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, mpsc, atomic::{AtomicU64, Ordering}};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicU64, Ordering},
+    mpsc,
+};
 use std::thread;
 use std::time::Duration;
 
@@ -17,6 +21,8 @@ pub struct AudioSnapshot {
     pub request_id: u64,
     /// Counts successful seeks, used for MPRIS Seeked notifications.
     pub seek_seq: u64,
+    /// Identity of the play request whose most recent seek succeeded.
+    pub seek_request_id: Option<u64>,
     /// True while audio is loaded and actively playing (not paused).
     pub is_playing: bool,
     /// True while audio is loaded and paused.
@@ -29,8 +35,18 @@ pub struct AudioSnapshot {
     pub volume: f32,
     /// Incremented whenever the active track finishes naturally so the UI can auto-advance.
     pub finished_seq: u64,
+    /// Identity of the request which actually finished (may precede the current request).
+    pub finished_request_id: Option<u64>,
     /// Most recent playback error, if any.
     pub last_error: Option<String>,
+}
+
+impl AudioSnapshot {
+    /// True only for a new natural completion of the specified transport request.
+    #[must_use]
+    pub fn finished_request(&self, last_seen: u64, expected_id: u64) -> bool {
+        self.finished_seq > last_seen && self.finished_request_id == Some(expected_id)
+    }
 }
 
 enum AudioCmd {
@@ -64,7 +80,11 @@ impl AudioEngine {
 
         thread::spawn(move || audio_loop(rx, snap_bg, vol));
 
-        Self { tx, snapshot, next_request: AtomicU64::new(0) }
+        Self {
+            tx,
+            snapshot,
+            next_request: AtomicU64::new(0),
+        }
     }
 
     /// Start playing `path` immediately and return the request identity.
@@ -128,19 +148,26 @@ fn audio_loop(rx: mpsc::Receiver<AudioCmd>, snapshot: Arc<Mutex<AudioSnapshot>>,
     let mut finished_seq: u64 = 0;
     let mut request_id = 0;
     let mut seek_seq = 0u64;
+    let mut seek_request_id = None;
+    let mut finished_request_id = None;
 
     loop {
         match rx.recv_timeout(Duration::from_millis(80)) {
             Ok(AudioCmd::Shutdown) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Ok(AudioCmd::Play(id, path)) => {
                 request_id = id;
-                if let Some(old) = sink.take() { old.stop(); }
+                if let Some(old) = sink.take() {
+                    old.stop();
+                }
                 loaded_path = None;
                 loaded_duration = None;
                 was_active = false;
                 let result = (|| {
                     if stream_pair.is_none() {
-                        stream_pair = Some(OutputStream::try_default().map_err(|err| format!("Audio device error: {err}"))?);
+                        stream_pair = Some(
+                            OutputStream::try_default()
+                                .map_err(|err| format!("Audio device error: {err}"))?,
+                        );
                     }
                     let (_, handle) = stream_pair.as_ref().expect("audio stream");
                     open_and_decode(&path, handle, volume)
@@ -151,10 +178,14 @@ fn audio_loop(rx: mpsc::Receiver<AudioCmd>, snapshot: Arc<Mutex<AudioSnapshot>>,
                         loaded_path = Some(path);
                         loaded_duration = dur;
                         was_active = true;
-                        if let Ok(mut s) = snapshot.lock() { s.last_error = None; }
+                        if let Ok(mut s) = snapshot.lock() {
+                            s.last_error = None;
+                        }
                     }
                     Err(err) => {
-                        if let Ok(mut s) = snapshot.lock() { s.last_error = Some(err); }
+                        if let Ok(mut s) = snapshot.lock() {
+                            s.last_error = Some(err);
+                        }
                     }
                 }
             }
@@ -169,7 +200,11 @@ fn audio_loop(rx: mpsc::Receiver<AudioCmd>, snapshot: Arc<Mutex<AudioSnapshot>>,
             }
             Ok(AudioCmd::SetPaused(paused)) => {
                 if let Some(ref s) = sink {
-                    if paused { s.pause(); } else { s.play(); }
+                    if paused {
+                        s.pause();
+                    } else {
+                        s.play();
+                    }
                 }
             }
             Ok(AudioCmd::Stop(id)) => {
@@ -180,14 +215,24 @@ fn audio_loop(rx: mpsc::Receiver<AudioCmd>, snapshot: Arc<Mutex<AudioSnapshot>>,
                 loaded_path = None;
                 loaded_duration = None;
                 was_active = false;
-                if let Ok(mut s) = snapshot.lock() { s.last_error = None; }
+                if let Ok(mut s) = snapshot.lock() {
+                    s.last_error = None;
+                }
             }
             Ok(AudioCmd::Seek(id, pos)) => {
-                if id == request_id && let Some(ref s) = sink && !s.empty() {
+                if id == request_id
+                    && let Some(ref s) = sink
+                    && !s.empty()
+                {
                     match s.try_seek(pos) {
-                        Ok(()) => seek_seq = seek_seq.saturating_add(1),
-                        Err(err) => if let Ok(mut snap) = snapshot.lock() {
-                            snap.last_error = Some(format!("Seek failed: {err}"));
+                        Ok(()) => {
+                            seek_seq = seek_seq.saturating_add(1);
+                            seek_request_id = Some(request_id);
+                        }
+                        Err(err) => {
+                            if let Ok(mut snap) = snapshot.lock() {
+                                snap.last_error = Some(format!("Seek failed: {err}"));
+                            }
                         }
                     }
                 }
@@ -206,6 +251,7 @@ fn audio_loop(rx: mpsc::Receiver<AudioCmd>, snapshot: Arc<Mutex<AudioSnapshot>>,
             if s.empty() && was_active {
                 was_active = false;
                 finished_seq = finished_seq.saturating_add(1);
+                finished_request_id = Some(request_id);
             }
             if let Ok(mut snap) = snapshot.lock() {
                 let raw_pos = s.get_pos();
@@ -221,6 +267,8 @@ fn audio_loop(rx: mpsc::Receiver<AudioCmd>, snapshot: Arc<Mutex<AudioSnapshot>>,
                 snap.finished_seq = finished_seq;
                 snap.request_id = request_id;
                 snap.seek_seq = seek_seq;
+                snap.seek_request_id = seek_request_id;
+                snap.finished_request_id = finished_request_id;
             }
         } else if let Ok(mut snap) = snapshot.lock() {
             snap.current_path = None;
@@ -232,6 +280,8 @@ fn audio_loop(rx: mpsc::Receiver<AudioCmd>, snapshot: Arc<Mutex<AudioSnapshot>>,
             snap.finished_seq = finished_seq;
             snap.request_id = request_id;
             snap.seek_seq = seek_seq;
+            snap.seek_request_id = seek_request_id;
+            snap.finished_request_id = finished_request_id;
         }
     }
 }
@@ -403,6 +453,19 @@ fn parse_mpeg_header(hdr: &[u8]) -> Option<(usize, u32, u32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn previous_completion_cannot_skip_newly_loaded_request() {
+        let snap = AudioSnapshot {
+            request_id: 8,
+            finished_seq: 2,
+            finished_request_id: Some(7),
+            ..Default::default()
+        };
+        assert!(!snap.finished_request(1, 8));
+        assert!(snap.finished_request(1, 7));
+        assert!(!snap.finished_request(2, 7));
+    }
 
     #[test]
     fn scans_mpeg1_layer3_frame_duration_accurately() {

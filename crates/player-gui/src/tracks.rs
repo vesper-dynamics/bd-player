@@ -164,7 +164,9 @@ pub fn render_tracks_pane(
                                     )
                                     .on_click(cx.listener(
                                         |this, _, _, cx| {
-                                            this.state.clear_active_queue();
+                                            if this.state.clear_active_queue() {
+                                                this.stop_audio();
+                                            }
                                             this.state.save_session();
                                             cx.notify();
                                         },
@@ -181,7 +183,9 @@ pub fn render_tracks_pane(
                                     .on_click(cx.listener(
                                         |this, _, _, cx| {
                                             let idx = this.state.active_queue;
-                                            this.state.close_queue(idx);
+                                            if this.state.close_queue(idx) {
+                                                this.stop_audio();
+                                            }
                                             this.state.save_session();
                                             cx.notify();
                                         },
@@ -208,7 +212,12 @@ pub fn render_tracks_pane(
                     div().flex_1().h_full().overflow_hidden().child(
                         uniform_list("track-list", visible_count, move |range, _, cx| {
                             let entity = view.read(cx);
-                            let playing_path = entity.audio_snap.current_path.as_ref();
+                            let playing_path =
+                                if entity.audio_snap.is_playing || entity.audio_snap.is_paused {
+                                    entity.audio_snap.current_path.as_ref()
+                                } else {
+                                    None
+                                };
                             let selected_vis = entity.state.selected_track_vis;
                             let mode = entity.state.view_mode;
                             let source = match mode {
@@ -222,7 +231,12 @@ pub fn render_tracks_pane(
                                         .as_ref()
                                         .map_or(vis_idx, |indices| indices[vis_idx]);
                                     let track = &source[track_idx];
-                                    let is_playing = playing_path == Some(&track.path);
+                                    let is_playing = playing_path == Some(&track.path)
+                                        && (mode == ViewMode::Folder
+                                            || (entity.state.active_queue
+                                                == entity.state.playback_queue_index()
+                                                && entity.state.playback_queue().current_index
+                                                    == Some(track_idx)));
                                     let is_selected = selected_vis == Some(vis_idx);
                                     let striped = vis_idx % 2 == 1;
                                     let title = track.title.clone();
@@ -426,7 +440,12 @@ pub fn render_tracks_pane(
                                                         if mode == ViewMode::Folder {
                                                             this.state.enqueue_track(t);
                                                         } else {
-                                                            this.state.remove_from_queue(track_idx);
+                                                            if this
+                                                                .state
+                                                                .remove_from_queue(track_idx)
+                                                            {
+                                                                this.stop_audio();
+                                                            }
                                                         }
                                                         this.state.save_session();
                                                         cx.notify();

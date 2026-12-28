@@ -36,3 +36,29 @@ deliberate theme selection updates `~/.config/baby-dragon/settings.json`
 (or XDG_CONFIG_HOME) and repaints other running updated GUI applications.
 No settings file is created on startup. Older running binaries must be restarted
 once to opt in to live synchronization.
+
+### Media keys and desktop integration
+
+When launched with an explicit `DBUS_SESSION_BUS_ADDRESS`, the player publishes the
+standard MPRIS2 service `org.mpris.MediaPlayer2.bd_player` at
+`/org/mpris/MediaPlayer2`. KDE/Plasma and other MPRIS clients can discover
+Now Playing, play/pause, next/previous, stop, seek, volume, shuffle and repeat.
+Playback status, title and duration reflect the audio-thread snapshot—not the
+currently browsed queue tab. Track IDs identify each playback request, so
+delayed seek/finish events cannot apply to a newer request. The service publishes
+filename-derived titles only; no URI, local file path, invented album/artist tags,
+or arbitrary file-open command is exposed.
+
+The service is optional: a missing/unavailable session bus or an already-owned
+name leaves the ordinary player usable. A second instance never replaces or
+queues behind the first. A player started in Baby Dragon's private session bus
+stays there, with no implicit bridge to Plasma.
+
+Browsing/adding another queue does not switch playback. Next, previous and
+natural completion continue in the last explicitly played queue; deleting
+that queue, clearing it or removing its playing row stops its audio. Explicitly
+playing a track in another queue binds the transport to that queue.
+
+The private D-Bus tests exercise metadata, transport requests and property/seek
+signals using synthetic snapshots. They do not launch the GUI, play music, claim
+a host bus service, or change the user's current player.

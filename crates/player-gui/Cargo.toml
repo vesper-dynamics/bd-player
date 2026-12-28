@@ -11,6 +11,10 @@ bd-gui.workspace = true
 bd-player-core.workspace = true
 bd-theme.workspace = true
 gpui.workspace = true
+zbus = { version = "=5.19.0", features = ["blocking-api"] }
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

@@ -1,9 +1,12 @@
 //! Root GPUI view wiring titlebar, folder sidebar, multi-queue tracks, and audio polling.
 
-use crate::scrollbar::ScrollbarState;
 use crate::sidebar::render_sidebar;
 use crate::tracks::render_tracks_pane;
 use crate::transport::{clamped_seek, render_transport};
+use crate::{
+    mpris::{Action, Handle as MprisHandle, Projection},
+    scrollbar::ScrollbarState,
+};
 use bd_gui::{
     ButtonVariant, Role, TextField, button_variant, color, drag_spacer, pill, titlebar_shell,
 };
@@ -53,6 +56,9 @@ pub struct PlayerView {
     art_loaded_for: Option<PathBuf>,
     last_window_title: String,
     last_finished_seq: u64,
+    request_id: u64,
+    play_pending: bool,
+    mpris: Option<MprisHandle>,
     focus: FocusHandle,
     folder_scroll: UniformListScrollHandle,
     track_scroll: UniformListScrollHandle,
@@ -64,6 +70,7 @@ impl PlayerView {
         let state = PlayerState::new(initial_dir);
         let audio = AudioEngine::start(state.volume);
         let audio_snap = audio.snapshot();
+        let mpris = MprisHandle::start(Projection::read(&audio_snap, &state));
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let search_field = cx.new(|cx| {
@@ -121,6 +128,9 @@ impl PlayerView {
             art_loaded_for: None,
             last_window_title: "bd-player".to_string(),
             last_finished_seq: 0,
+            request_id: 0,
+            play_pending: false,
+            mpris,
             focus,
             folder_scroll: UniformListScrollHandle::new(),
             track_scroll: UniformListScrollHandle::new(),
@@ -146,6 +156,7 @@ impl PlayerView {
     fn poll_audio(&mut self, cx: &mut Context<Self>) {
         let snap = self.audio.snapshot();
         let finished = snap.finished_seq > self.last_finished_seq;
+        let belongs_to_transport = snap.finished_request(self.last_finished_seq, self.request_id);
         let track_changed = snap.current_path != self.audio_snap.current_path;
         let changed = snap.is_playing != self.audio_snap.is_playing
             || snap.is_paused != self.audio_snap.is_paused
@@ -154,18 +165,103 @@ impl PlayerView {
             || track_changed
             || snap.last_error != self.audio_snap.last_error
             || finished;
-
         self.audio_snap = snap;
         if track_changed {
             self.refresh_artwork();
         }
         if finished {
             self.last_finished_seq = self.audio_snap.finished_seq;
-            self.play_next(true, cx);
-            return;
+            // A delayed finish from an old request must never skip a newer selection.
+            if belongs_to_transport {
+                self.play_next(true, cx);
+            }
+        }
+        if let Some(mpris) = &self.mpris {
+            mpris.publish(Projection::read(&self.audio_snap, &self.state));
+        }
+        let actions = self
+            .mpris
+            .as_ref()
+            .map_or_else(Vec::new, MprisHandle::take_actions);
+        for action in actions {
+            self.remote_action(action, cx);
         }
         if changed {
             cx.notify();
+        }
+    }
+
+    fn start_audio(&mut self, path: PathBuf) {
+        self.request_id = self.audio.play(path);
+        self.play_pending = true;
+    }
+
+    pub(crate) fn stop_audio(&mut self) {
+        self.request_id = self.audio.stop();
+        self.play_pending = false;
+    }
+
+    fn start_or_resume(&mut self, cx: &mut Context<Self>) {
+        let pending = self.audio_snap.request_id != self.request_id;
+        if (pending && self.play_pending)
+            || (!pending && (self.audio_snap.is_playing || self.audio_snap.is_paused))
+        {
+            self.audio.set_paused(false);
+        } else if let Some(path) = self.state.resume_track() {
+            self.start_audio(path);
+            self.state.save_session();
+        }
+        cx.notify();
+    }
+
+    fn remote_action(&mut self, action: Action, cx: &mut Context<Self>) {
+        match action {
+            Action::Play => self.start_or_resume(cx),
+            Action::Pause => self.audio.set_paused(true),
+            Action::PlayPause => self.toggle_play_pause(cx),
+            Action::Stop => {
+                self.stop_audio();
+                cx.notify();
+            }
+            Action::Next => self.play_next(false, cx),
+            Action::Previous => self.play_prev(cx),
+            Action::Seek { id, offset }
+                if id == self.request_id && id == self.audio_snap.request_id =>
+            {
+                let pos = self.audio_snap.position;
+                let target = if offset >= 0 {
+                    pos.saturating_add(Duration::from_micros(offset as u64))
+                } else {
+                    pos.saturating_sub(Duration::from_micros(offset.unsigned_abs()))
+                };
+                if self
+                    .audio_snap
+                    .duration
+                    .is_some_and(|length| target > length)
+                {
+                    self.play_next(false, cx);
+                } else {
+                    self.audio.seek_for_request(id, target);
+                }
+            }
+            Action::SetPosition { id, position }
+                if id == self.request_id && id == self.audio_snap.request_id && position >= 0 =>
+            {
+                self.audio
+                    .seek_for_request(id, Duration::from_micros(position as u64));
+            }
+            Action::Seek { .. } | Action::SetPosition { .. } => {}
+            Action::Volume(vol) => self.set_volume(vol, true, cx),
+            Action::Shuffle(value) => {
+                self.state.shuffle = value;
+                self.state.save_session();
+                cx.notify();
+            }
+            Action::Loop(value) => {
+                self.state.repeat = value;
+                self.state.save_session();
+                cx.notify();
+            }
         }
     }
 
@@ -201,11 +297,12 @@ impl PlayerView {
 
     /// Scroll directly to the currently playing (or active) track in the visible list.
     pub fn jump_to_playing(&mut self, cx: &mut Context<Self>) {
-        let target_path = self
-            .audio_snap
-            .current_path
-            .clone()
-            .or_else(|| self.state.queue().current_track().map(|t| t.path.clone()));
+        let target_path = self.audio_snap.current_path.clone().or_else(|| {
+            self.state
+                .playback_queue()
+                .current_track()
+                .map(|t| t.path.clone())
+        });
         let Some(path) = target_path else {
             return;
         };
@@ -214,7 +311,7 @@ impl PlayerView {
         let in_folder = self.state.folder_tracks.iter().position(|t| t.path == path);
         let in_queue = self
             .state
-            .queue()
+            .playback_queue()
             .tracks
             .iter()
             .position(|t| t.path == path);
@@ -224,6 +321,7 @@ impl PlayerView {
                 if let Some(idx) = in_folder {
                     idx
                 } else if let Some(idx) = in_queue {
+                    self.state.active_queue = self.state.playback_queue_index();
                     self.state.view_mode = ViewMode::Queue;
                     idx
                 } else {
@@ -232,6 +330,7 @@ impl PlayerView {
             }
             ViewMode::Queue => {
                 if let Some(idx) = in_queue {
+                    self.state.active_queue = self.state.playback_queue_index();
                     idx
                 } else if let Some(idx) = in_folder {
                     self.state.view_mode = ViewMode::Folder;
@@ -302,7 +401,7 @@ impl PlayerView {
             ViewMode::Queue => self.state.play_queue_index(track_idx),
         };
         if let Some(path) = target {
-            self.audio.play(path);
+            self.start_audio(path);
             self.state.save_session();
             cx.notify();
         }
@@ -338,7 +437,7 @@ impl PlayerView {
                     let _ = weak.update(cx, |this, cx| {
                         if play_immediately {
                             if let Some(first) = this.state.set_queue_tracks_and_play(tracks) {
-                                this.audio.play(first);
+                                this.start_audio(first);
                             }
                         } else {
                             this.state.append_queue_tracks(tracks);
@@ -353,33 +452,34 @@ impl PlayerView {
         .detach();
     }
 
-    /// Toggle play/pause, or start the active queue's current track if stopped.
+    /// Toggle playback of the transport queue; browsing a different tab does not change it.
     pub fn toggle_play_pause(&mut self, cx: &mut Context<Self>) {
-        if self.audio_snap.current_path.is_some() {
-            self.audio.toggle_pause();
-        } else if let Some(track) = self.state.queue().current_track() {
-            self.audio.play(track.path.clone());
-        } else if !self.state.folder_tracks.is_empty()
-            && let Some(path) = self.state.play_folder_track(0)
+        let pending = self.audio_snap.request_id != self.request_id;
+        if (pending && self.play_pending)
+            || (!pending && (self.audio_snap.is_playing || self.audio_snap.is_paused))
         {
-            self.audio.play(path);
+            self.audio.toggle_pause();
+            cx.notify();
+        } else {
+            self.start_or_resume(cx);
         }
-        cx.notify();
     }
 
-    /// Advance to the next track in the active queue.
+    /// Advance to the next track in the transport queue.
     pub fn play_next(&mut self, auto_advance: bool, cx: &mut Context<Self>) {
         if let Some(path) = self.state.next_track(auto_advance) {
-            self.audio.play(path);
+            self.start_audio(path);
             self.state.save_session();
+        } else if auto_advance {
+            self.stop_audio();
         }
         cx.notify();
     }
 
-    /// Go to the previous track in the active queue.
+    /// Go to the previous track in the transport queue.
     pub fn play_prev(&mut self, cx: &mut Context<Self>) {
         if let Some(path) = self.state.prev_track() {
-            self.audio.play(path);
+            self.start_audio(path);
             self.state.save_session();
         }
         cx.notify();
@@ -392,7 +492,9 @@ impl PlayerView {
             delta_secs,
             self.audio_snap.duration,
         );
-        self.audio.seek(target);
+        if self.audio_snap.request_id == self.request_id {
+            self.audio.seek_for_request(self.request_id, target);
+        }
         cx.notify();
     }
 
@@ -646,11 +748,15 @@ impl PlayerView {
 
 impl gpui::Render for PlayerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let desired_title = match self.state.queue().current_track() {
-            Some(t) if self.audio_snap.is_playing || self.audio_snap.is_paused => {
-                format!("{} — bd-player", t.title)
-            }
-            _ => "bd-player".to_string(),
+        let desired_title = if self.audio_snap.is_playing || self.audio_snap.is_paused {
+            self.audio_snap
+                .current_path
+                .as_ref()
+                .and_then(|p| p.file_stem())
+                .map(|t| format!("{} — bd-player", t.to_string_lossy()))
+                .unwrap_or_else(|| "bd-player".into())
+        } else {
+            "bd-player".into()
         };
         if desired_title != self.last_window_title {
             window.set_window_title(&desired_title);

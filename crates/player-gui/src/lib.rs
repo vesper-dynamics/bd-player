@@ -1,6 +1,7 @@
 //! Native GPUI offline folder-first music player for Baby Dragon.
 
 pub mod app;
+mod mpris;
 pub mod scrollbar;
 pub mod sidebar;
 pub mod tracks;

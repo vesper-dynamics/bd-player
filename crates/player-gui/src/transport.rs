@@ -12,11 +12,29 @@ use std::time::Duration;
 /// Render the bottom playback transport bar.
 pub fn render_transport(view: &PlayerView, cx: &mut Context<PlayerView>) -> Div {
     let snap = &view.audio_snap;
-    let current = view.state.queue().current_track();
-    let title = current.map_or("Nothing playing", |t| t.title.as_str());
-    let subtitle = current.map_or("Select a folder and click any track", |t| {
-        t.folder_name.as_str()
-    });
+    // Audio-thread snapshot is the source of truth, even while browsing another queue.
+    let (title, subtitle) = if let Some(path) = snap
+        .current_path
+        .as_ref()
+        .filter(|_| snap.is_playing || snap.is_paused)
+    {
+        (
+            path.file_stem().map_or_else(
+                || "Unknown track".into(),
+                |s| s.to_string_lossy().into_owned(),
+            ),
+            path.parent()
+                .and_then(|p| p.file_name())
+                .map_or_else(String::new, |s| s.to_string_lossy().into_owned()),
+        )
+    } else if let Some(track) = view.state.playback_queue().current_track() {
+        (format!("Ready: {}", track.title), track.folder_name.clone())
+    } else {
+        (
+            "Nothing playing".into(),
+            "Select a folder and click any track".into(),
+        )
+    };
 
     let pos_text = format_time(snap.position);
     let dur_text = match snap.duration {
@@ -161,14 +179,14 @@ pub fn render_transport(view: &PlayerView, cx: &mut Context<PlayerView>) -> Div 
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(color(Role::Body))
                                         .whitespace_nowrap()
-                                        .child(SharedString::from(title.to_string())),
+                                        .child(SharedString::from(title.clone())),
                                 )
                                 .child(
                                     div()
                                         .text_size(px(11.5))
                                         .text_color(color(Role::Muted))
                                         .whitespace_nowrap()
-                                        .child(SharedString::from(subtitle.to_string())),
+                                        .child(SharedString::from(subtitle.clone())),
                                 ),
                         ),
                 )
@@ -283,6 +301,7 @@ fn render_seek_bar(
     duration: Option<Duration>,
     cx: &mut Context<PlayerView>,
 ) -> Stateful<Div> {
+    let request_id = view.audio_snap.request_id;
     let bounds_prepaint = view.seek_bounds.clone();
     let bounds_down = view.seek_bounds.clone();
     let bounds_move = view.seek_bounds.clone();
@@ -311,8 +330,7 @@ fn render_seek_bar(
                 let frac = ((f32::from(event.position.x) - f32::from(bounds.origin.x)) / w)
                     .clamp(0.0, 1.0);
                 let target = Duration::from_secs_f64(total.as_secs_f64() * f64::from(frac));
-                this.audio.seek(target);
-                this.audio_snap.position = target;
+                this.audio.seek_for_request(request_id, target);
                 cx.notify();
             }),
         )
@@ -336,8 +354,7 @@ fn render_seek_bar(
                 let frac = ((f32::from(event.position.x) - f32::from(bounds.origin.x)) / w)
                     .clamp(0.0, 1.0);
                 let target = Duration::from_secs_f64(total.as_secs_f64() * f64::from(frac));
-                this.audio.seek(target);
-                this.audio_snap.position = target;
+                this.audio.seek_for_request(request_id, target);
                 cx.notify();
             }),
         )
