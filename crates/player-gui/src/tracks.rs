@@ -2,31 +2,23 @@
 
 use crate::app::PlayerView;
 use crate::scrollbar::render_scrollbar;
-use bd_gui::{ButtonVariant, Role, button_variant, color, pill, segmented_track};
+use bd_gui::{ButtonVariant, Icon, Role, button_variant, color, icon_button, pill, row};
 use bd_player_core::ViewMode;
 use gpui::{
     Context, Div, FontWeight, SharedString, UniformListScrollHandle, div, prelude::*, px,
     uniform_list,
 };
 
-/// Render the Folder / Multi-Queue tab bar and virtualized track list.
-pub fn render_tracks_pane(
-    view_ref: &PlayerView,
-    scroll: &UniformListScrollHandle,
-    cx: &mut Context<PlayerView>,
-) -> Div {
+/// Folder and queue tabs, scrollable when many queues are present.
+pub fn render_tabs(view_ref: &PlayerView, cx: &mut Context<PlayerView>) -> Div {
     let view_mode = view_ref.state.view_mode;
     let active_queue = view_ref.state.active_queue;
-    let filtered = view_ref.state.filtered_track_indices();
-    let visible_count = filtered
-        .as_ref()
-        .map_or_else(|| view_ref.state.active_view_len(), Vec::len);
-    let view = cx.entity().clone();
-
-    let mut tab_strip = segmented_track().child(
+    let mut tab_strip = row().gap_1().child(
         pill("tab-folder", "Folder", view_mode == ViewMode::Folder).on_click(cx.listener(
             |this, _, _, cx| {
                 this.state.view_mode = ViewMode::Folder;
+                this.more_open = false;
+                this.renaming_queue = false;
                 cx.notify();
             },
         )),
@@ -39,7 +31,15 @@ pub fn render_tracks_pane(
         tab_strip = tab_strip.child(
             div()
                 .id(id)
-                .px_3()
+                .role(gpui::Role::Button)
+                .aria_label(label.clone())
+                .aria_selected(is_active)
+                .tab_index(0)
+                .focus_visible(|d| d.border_1().border_color(color(Role::Accent)))
+                .flex_none()
+                .max_w(px(175.))
+                .truncate()
+                .px_2()
                 .py(px(3.))
                 .rounded_md()
                 .cursor_pointer()
@@ -55,152 +55,114 @@ pub fn render_tracks_pane(
                     this.state.active_queue = q_idx;
                     this.state.view_mode = ViewMode::Queue;
                     this.renaming_queue = false;
+                    this.more_open = false;
                     cx.notify();
                 }))
                 .child(SharedString::from(label)),
         );
     }
 
-    let can_delete_queue = view_ref.state.queues.len() > 1;
-    let queue_non_empty = !view_ref.state.queue().tracks.is_empty();
+    row()
+        .min_w(px(0.))
+        .gap_1()
+        .child(
+            div()
+                .id("queue-tabs")
+                .min_w(px(0.))
+                .flex_1()
+                .overflow_x_scroll()
+                .child(tab_strip),
+        )
+        .child(
+            icon_button("btn-new-queue", Icon::Plus, "New queue", false).on_click(cx.listener(
+                |this, _, _, cx| {
+                    this.state.create_queue();
+                    this.state.save_session();
+                    cx.notify();
+                },
+            )),
+        )
+}
+
+/// Shared visible search field; remains available on compact windows.
+pub fn render_search(view_ref: &PlayerView, cx: &mut Context<PlayerView>) -> Div {
+    row()
+        .min_w(px(0.))
+        .gap_1()
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .child(view_ref.search_field.clone()),
+        )
+        .when(!view_ref.state.search_query.is_empty(), |d| {
+            d.child(
+                icon_button("btn-clear-search", Icon::Close, "Clear filter", false)
+                    .on_click(cx.listener(|this, _, _, cx| this.clear_search(cx))),
+            )
+        })
+}
+
+/// Render the virtualized track list with compact-width navigation fallback.
+pub fn render_tracks_pane(
+    view_ref: &PlayerView,
+    scroll: &UniformListScrollHandle,
+    compact: bool,
+    cx: &mut Context<PlayerView>,
+) -> Div {
+    let view_mode = view_ref.state.view_mode;
+    let filtered = view_ref.state.filtered_track_indices();
+    let visible_count = filtered
+        .as_ref()
+        .map_or_else(|| view_ref.state.active_view_len(), Vec::len);
+    let view = cx.entity().clone();
 
     div()
         .flex_1()
+        .min_w(px(0.))
         .h_full()
         .flex()
         .flex_col()
         .bg(bd_gui::canvas_bg())
-        // Tab bar + "+ Queue" button + track count
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .px_3()
-                .py_2()
-                .bg(color(Role::Raised))
-                .border_b_1()
-                .border_color(color(Role::Border))
-                .child(div().flex().items_center().gap_2().child(tab_strip).child(
-                    button_variant("btn-new-queue", "+ New Queue", ButtonVariant::Ghost).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.state.create_queue();
-                            this.state.save_session();
-                            cx.notify();
-                        }),
-                    ),
-                ))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(div().w(px(240.)).child(view_ref.search_field.clone()))
-                        .when(!view_ref.state.search_query.is_empty(), |d| {
-                            d.child(
-                                button_variant("btn-clear-search", "×", ButtonVariant::Ghost)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.clear_search(cx);
-                                    })),
-                            )
-                        })
-                        .child(
-                            div()
-                                .text_size(px(11.5))
-                                .text_color(color(Role::Muted))
-                                .child(format!("{visible_count} track(s)")),
-                        ),
-                ),
-        )
-        // Queue management bar when viewing a queue tab
-        .when(view_mode == ViewMode::Queue, |d| {
+        .when(compact, |d| {
             d.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .px_3()
-                    .py(px(5.))
-                    .bg(color(Role::Panel))
-                    .border_b_1()
-                    .border_color(color(Role::Border))
-                    .child(if view_ref.renaming_queue {
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(div().w(px(180.)).child(view_ref.rename_field.clone()))
-                            .child(
-                                button_variant("btn-rename-save", "Save", ButtonVariant::Primary)
-                                    .on_click(cx.listener(|this, _, w, cx| {
-                                        this.commit_rename_queue(w, cx);
-                                    })),
-                            )
-                            .child(
-                                button_variant("btn-rename-cancel", "Cancel", ButtonVariant::Ghost)
-                                    .on_click(cx.listener(|this, _, w, cx| {
-                                        this.cancel_rename_queue(w, cx);
-                                    })),
-                            )
-                    } else {
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                button_variant("btn-rename-queue", "Rename", ButtonVariant::Ghost)
-                                    .on_click(cx.listener(|this, _, w, cx| {
-                                        this.start_rename_queue(w, cx);
-                                    })),
-                            )
-                            .when(queue_non_empty, |bar| {
-                                bar.child(
-                                    button_variant(
-                                        "btn-clear-queue",
-                                        "Clear Queue",
-                                        ButtonVariant::Ghost,
-                                    )
-                                    .on_click(cx.listener(
-                                        |this, _, _, cx| {
-                                            if this.state.clear_active_queue() {
-                                                this.stop_audio();
-                                            }
-                                            this.state.save_session();
-                                            cx.notify();
-                                        },
-                                    )),
-                                )
-                            })
-                            .when(can_delete_queue, |bar| {
-                                bar.child(
-                                    button_variant(
-                                        "btn-delete-queue",
-                                        "Delete Queue",
-                                        ButtonVariant::Ghost,
-                                    )
-                                    .on_click(cx.listener(
-                                        |this, _, _, cx| {
-                                            let idx = this.state.active_queue;
-                                            if this.state.close_queue(idx) {
-                                                this.stop_audio();
-                                            }
-                                            this.state.save_session();
-                                            cx.notify();
-                                        },
-                                    )),
-                                )
-                            })
-                    })
+                row()
+                    .px_2()
+                    .py_1()
+                    .gap_1()
                     .child(
                         div()
-                            .text_size(px(11.))
-                            .text_color(color(Role::Muted))
-                            .child("Use ↑ / ↓ on rows to reorder"),
-                    ),
+                            .flex_1()
+                            .min_w(px(0.))
+                            .child(render_tabs(view_ref, cx)),
+                    )
+                    .child(div().w(px(155.)).child(render_search(view_ref, cx))),
             )
         })
+        .when(
+            view_mode == ViewMode::Queue && view_ref.renaming_queue,
+            |d| {
+                d.child(
+                    row()
+                        .px_2()
+                        .py_1()
+                        .gap_1()
+                        .child(div().w(px(180.)).child(view_ref.rename_field.clone()))
+                        .child(
+                            button_variant("btn-rename-save", "Save", ButtonVariant::Primary)
+                                .on_click(
+                                    cx.listener(|this, _, w, cx| this.commit_rename_queue(w, cx)),
+                                ),
+                        )
+                        .child(
+                            button_variant("btn-rename-cancel", "Cancel", ButtonVariant::Ghost)
+                                .on_click(
+                                    cx.listener(|this, _, w, cx| this.cancel_rename_queue(w, cx)),
+                                ),
+                        ),
+                )
+            },
+        )
         // Virtualized track list + vertical jump/scroll rail
         .child(
             div()
@@ -238,7 +200,6 @@ pub fn render_tracks_pane(
                                                 && entity.state.playback_queue().current_index
                                                     == Some(track_idx)));
                                     let is_selected = selected_vis == Some(vis_idx);
-                                    let striped = vis_idx % 2 == 1;
                                     let title = track.title.clone();
                                     let folder = track.folder_name.clone();
                                     let fmt = track.format.clone();
@@ -253,8 +214,6 @@ pub fn render_tracks_pane(
 
                                     let bg = if is_playing || is_selected {
                                         color(Role::Focus)
-                                    } else if striped {
-                                        color(Role::Raised)
                                     } else {
                                         bd_gui::canvas_bg()
                                     };
@@ -267,9 +226,8 @@ pub fn render_tracks_pane(
                                         .w_full()
                                         .h(px(32.))
                                         .px_3()
+                                        .rounded_lg()
                                         .bg(bg)
-                                        .border_b_1()
-                                        .border_color(color(Role::Border))
                                         .cursor_pointer()
                                         .text_size(px(12.5))
                                         .text_color(if is_playing {
@@ -341,7 +299,7 @@ pub fn render_tracks_pane(
                                                     .id(("track-next", vis_idx))
                                                     .px_2()
                                                     .py(px(2.))
-                                                    .rounded_sm()
+                                                    .rounded_lg()
                                                     .text_size(px(11.))
                                                     .text_color(color(Role::Muted))
                                                     .hover(|h| {
@@ -366,7 +324,7 @@ pub fn render_tracks_pane(
                                                     .id(("track-up", vis_idx))
                                                     .px(px(5.))
                                                     .py(px(2.))
-                                                    .rounded_sm()
+                                                    .rounded_lg()
                                                     .text_size(px(11.))
                                                     .text_color(if track_idx > 0 {
                                                         color(Role::Muted)
@@ -396,7 +354,7 @@ pub fn render_tracks_pane(
                                                     .id(("track-down", vis_idx))
                                                     .px(px(5.))
                                                     .py(px(2.))
-                                                    .rounded_sm()
+                                                    .rounded_lg()
                                                     .text_size(px(11.))
                                                     .text_color(if track_idx + 1 < queue_len {
                                                         color(Role::Muted)
@@ -426,7 +384,7 @@ pub fn render_tracks_pane(
                                                 .id(("track-act", vis_idx))
                                                 .px_2()
                                                 .py(px(2.))
-                                                .rounded_sm()
+                                                .rounded_lg()
                                                 .text_size(px(11.))
                                                 .text_color(color(Role::Muted))
                                                 .hover(|h| {
@@ -470,5 +428,17 @@ pub fn render_tracks_pane(
                     view_ref.track_scrollbar.clone(),
                     cx,
                 )),
+        )
+        .child(
+            div()
+                .px_3()
+                .py_1()
+                .text_size(px(11.5))
+                .text_color(color(Role::Muted))
+                .child(if visible_count == 1 {
+                    "1 track".into()
+                } else {
+                    format!("{visible_count} tracks")
+                }),
         )
 }

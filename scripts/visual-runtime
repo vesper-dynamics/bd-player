@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+set -euo pipefail
+ulimit -c 0
+test "$(stat -f -c %T /tmp)" = tmpfs
+test ! -e /tmp/.X0-lock
+[[ "$WORK" = /tmp/bd-player-smoke.* ]] && [[ "$XDG_RUNTIME_DIR" = /tmp/bd-panel-layout-smoke.*/run ]]
+host= comp= app=
+cleanup(){ for p in "$app" "$comp" "$host"; do [[ -z "$p" ]] || kill -TERM "$p" 2>/dev/null || true; done; }
+trap cleanup EXIT
+python3 - <<'PY'
+import json, os, wave
+from pathlib import Path
+root = Path(os.environ["WORK"])
+music = root / "Music"
+music.mkdir()
+for name in ("Albums", "Compilations", "Instrumental", "Live", "Soundtracks"):
+    (music / name).mkdir()
+tracks = []
+for n, name in enumerate(("North garden", "Cloud atlas", "Early morning", "Open road", "Night sky", "Still water", "Daybreak", "Quiet forest"), 1):
+    name = f"{n:02d} - {name}"
+    path = music / (name + ".wav")
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(8000)
+        w.writeframes(b"\x00\x00" * 8000)
+    tracks.append({"path": str(path), "title": name, "folder_name": "Music", "format": "WAV", "file_size": path.stat().st_size})
+cfg = root / "config/bd-player"
+cfg.mkdir()
+(cfg / "session.json").write_text(json.dumps({
+    "current_folder": str(music), "queues": [
+        {"name":"Favorites", "tracks":tracks[:3], "current_index":0},
+        {"name":"Road trip", "tracks":tracks[3:], "current_index":None}],
+    "active_queue":0, "volume":0.8, "shuffle":False, "repeat":"Off",
+}))
+PY
+kwin_wayland --virtual --no-lockscreen --no-global-shortcuts --no-kactivities --socket bd-host --width 1440 --height 900 >"$LOGS/host.log" 2>&1 & host=$!
+for i in $(seq 1 100); do [[ -S "$XDG_RUNTIME_DIR/bd-host" ]] && break;kill -0 "$host";sleep .1;done
+test -S "$XDG_RUNTIME_DIR/bd-host"
+WAYLAND_DISPLAY=bd-host "$TARGET/debug/bd-compositor" --nested --screencopy on --shell-program /usr/bin/sleep --shell-arg 35 >"$LOGS/comp.log" 2>&1 & comp=$!
+for i in $(seq 1 100); do [[ -S "$XDG_RUNTIME_DIR/bd-dragon-1" ]] && break;kill -0 "$comp";sleep .1;done
+test -S "$XDG_RUNTIME_DIR/bd-dragon-1"
+WAYLAND_DISPLAY=bd-dragon-1 "$TARGET/debug/bd-player" "$WORK/Music" >"$LOGS/app.log" 2>&1 & app=$!
+COMPPID="$comp" APPPID="$app" python3 "$ROOT/scripts/visual-probe.py"

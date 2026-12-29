@@ -1,7 +1,7 @@
 //! Bottom transport bar: Now Playing, seek bar, play/pause/next/prev, shuffle, repeat, volume.
 
 use crate::app::PlayerView;
-use bd_gui::{ButtonVariant, Role, button_variant, color};
+use bd_gui::{ButtonVariant, Icon, Role, button_variant, color, icon_button};
 use bd_player_core::format_time;
 use gpui::{
     Bounds, Context, Div, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
@@ -62,7 +62,7 @@ pub fn render_transport(view: &PlayerView, cx: &mut Context<PlayerView>) -> Div 
         .flex_col()
         .bg(color(Role::Panel))
         .border_t_1()
-        .border_color(color(Role::Border))
+        .border_color(color(Role::Border).opacity(0.45))
         .px_4()
         .py_2()
         .gap_2()
@@ -118,15 +118,17 @@ pub fn render_transport(view: &PlayerView, cx: &mut Context<PlayerView>) -> Div 
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap_4()
+                .flex_wrap()
+                .gap_2()
                 // Album art + track info (click to jump directly to playing track)
                 .child(
                     div()
                         .id("now-playing-jump")
-                        .w(px(320.))
+                        .flex_1()
+                        .min_w(px(160.))
                         .px_1()
                         .py(px(2.))
-                        .rounded_md()
+                        .rounded_lg()
                         .flex()
                         .items_center()
                         .gap_3()
@@ -141,10 +143,10 @@ pub fn render_transport(view: &PlayerView, cx: &mut Context<PlayerView>) -> Div 
                                 .w(px(44.))
                                 .h(px(44.))
                                 .flex_none()
-                                .rounded_md()
+                                .rounded_lg()
                                 .overflow_hidden()
                                 .border_1()
-                                .border_color(color(Role::Border))
+                                .border_color(color(Role::Border).opacity(0.45))
                                 .child(
                                     img(art.clone())
                                         .w_full()
@@ -156,10 +158,10 @@ pub fn render_transport(view: &PlayerView, cx: &mut Context<PlayerView>) -> Div 
                                 .w(px(44.))
                                 .h(px(44.))
                                 .flex_none()
-                                .rounded_md()
+                                .rounded_lg()
                                 .bg(color(Role::Raised))
                                 .border_1()
-                                .border_color(color(Role::Border))
+                                .border_color(color(Role::Border).opacity(0.45))
                                 .flex()
                                 .items_center()
                                 .justify_center()
@@ -197,19 +199,16 @@ pub fn render_transport(view: &PlayerView, cx: &mut Context<PlayerView>) -> Div 
                         .items_center()
                         .gap_2()
                         .child(
-                            button_variant("btn-prev", "⏮ Prev", ButtonVariant::Secondary)
-                                .on_click(cx.listener(|this, _, _, cx| {
+                            button_variant("btn-prev", "Previous", ButtonVariant::Ghost).on_click(
+                                cx.listener(|this, _, _, cx| {
                                     this.play_prev(cx);
-                                })),
+                                }),
+                            ),
                         )
                         .child(
                             button_variant(
                                 "btn-play-pause",
-                                if snap.is_playing {
-                                    "⏸ Pause"
-                                } else {
-                                    "▶ Play"
-                                },
+                                if snap.is_playing { "Pause" } else { "Play" },
                                 ButtonVariant::Primary,
                             )
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -217,10 +216,11 @@ pub fn render_transport(view: &PlayerView, cx: &mut Context<PlayerView>) -> Div 
                             })),
                         )
                         .child(
-                            button_variant("btn-next", "Next ⏭", ButtonVariant::Secondary)
-                                .on_click(cx.listener(|this, _, _, cx| {
+                            button_variant("btn-next", "Next", ButtonVariant::Ghost).on_click(
+                                cx.listener(|this, _, _, cx| {
                                     this.play_next(false, cx);
-                                })),
+                                }),
+                            ),
                         ),
                 )
                 // Shuffle, Repeat, Volume
@@ -266,20 +266,27 @@ pub fn render_transport(view: &PlayerView, cx: &mut Context<PlayerView>) -> Div 
                             })),
                         )
                         .child(
-                            button_variant(
+                            icon_button(
                                 "btn-mute",
                                 if vol_pct == 0 {
-                                    "🔇 Muted".to_string()
+                                    Icon::SpeakerMuted
                                 } else {
-                                    format!("🔊 {vol_pct}%")
+                                    Icon::Speaker
                                 },
-                                ButtonVariant::Ghost,
+                                if vol_pct == 0 { "Unmute" } else { "Mute" },
+                                false,
                             )
                             .on_click(cx.listener(|this, _, _, cx| {
                                 let vol = this.state.toggle_mute();
                                 this.audio.set_volume(vol);
                                 cx.notify();
                             })),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(color(Role::Muted))
+                                .child(format!("{vol_pct}%")),
                         )
                         .child(render_volume_slider(view, view.state.volume, cx)),
                 ),

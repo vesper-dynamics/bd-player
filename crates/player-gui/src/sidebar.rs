@@ -4,8 +4,8 @@ use crate::app::PlayerView;
 use crate::scrollbar::render_scrollbar;
 use bd_gui::{ButtonVariant, Role, button_variant, color};
 use gpui::{
-    Context, Div, FontWeight, ObjectFit, SharedString, UniformListScrollHandle, div, img,
-    prelude::*, px, uniform_list,
+    Context, Div, ObjectFit, SharedString, UniformListScrollHandle, div, img, prelude::*, px,
+    uniform_list,
 };
 
 /// Render the left folder browser pane.
@@ -29,91 +29,45 @@ pub fn render_sidebar(
         .flex_col()
         .bg(color(Role::Panel))
         .border_r_1()
-        .border_color(color(Role::Border))
-        // Header + Browse / Up buttons
+        .border_color(color(Role::Border).opacity(0.45))
+        // One location row and two ordinary folder actions.
         .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
+            bd_gui::row()
                 .gap_1()
-                .px_3()
-                .py_2()
-                .border_b_1()
-                .border_color(color(Role::Border))
+                .px_2()
+                .py_1()
                 .child(
-                    div()
-                        .text_size(px(12.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(color(Role::Muted))
-                        .child("FOLDERS"),
+                    button_variant("btn-up", "↑", ButtonVariant::Ghost)
+                        .aria_label("Up one folder")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.state.open_parent();
+                            this.state.view_mode = bd_player_core::ViewMode::Folder;
+                            this.state.save_session();
+                            cx.notify();
+                        })),
                 )
                 .child(
                     div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .child(
-                            button_variant("btn-up", "↑ Up", ButtonVariant::Ghost).on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.state.open_parent();
-                                    this.state.view_mode = bd_player_core::ViewMode::Folder;
-                                    cx.notify();
-                                }),
-                            ),
-                        )
-                        .child(
-                            button_variant("btn-browse-dir", "Browse…", ButtonVariant::Secondary)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.choose_folder(cx);
-                                })),
-                        ),
+                        .flex_1()
+                        .min_w(px(0.))
+                        .truncate()
+                        .text_size(px(12.))
+                        .text_color(color(Role::Muted))
+                        .child(SharedString::from(current)),
                 ),
         )
-        // Current folder path + quick folder actions
         .child(
-            div()
-                .flex()
-                .flex_col()
+            bd_gui::row()
                 .gap_1()
-                .px_3()
-                .py_2()
-                .bg(color(Role::Raised))
-                .border_b_1()
-                .border_color(color(Role::Border))
+                .px_2()
+                .py_1()
                 .child(
-                    div()
-                        .text_size(px(11.5))
-                        .text_color(color(Role::Body))
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .child(SharedString::from(current)),
+                    button_variant("btn-play-folder", "▶ Play folder", ButtonVariant::Ghost)
+                        .on_click(cx.listener(|this, _, _, cx| this.play_current_folder(cx))),
                 )
                 .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            button_variant(
-                                "btn-play-folder",
-                                "▶ Play Folder",
-                                ButtonVariant::Primary,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.play_current_folder(cx);
-                            })),
-                        )
-                        .child(
-                            button_variant(
-                                "btn-enqueue-folder",
-                                "+ Queue",
-                                ButtonVariant::Secondary,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.enqueue_current_folder(cx);
-                            })),
-                        ),
+                    button_variant("btn-enqueue-folder", "+ Queue", ButtonVariant::Ghost)
+                        .on_click(cx.listener(|this, _, _, cx| this.enqueue_current_folder(cx))),
                 ),
         )
         // Virtualized subfolder list + quick jump scrollbar
@@ -188,7 +142,7 @@ pub fn render_sidebar(
                     .flex_none()
                     .p_3()
                     .border_t_1()
-                    .border_color(color(Role::Border))
+                    .border_color(color(Role::Border).opacity(0.45))
                     .bg(color(Role::Raised))
                     .cursor_pointer()
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -201,7 +155,7 @@ pub fn render_sidebar(
                             .rounded_md()
                             .overflow_hidden()
                             .border_1()
-                            .border_color(color(Role::Border))
+                            .border_color(color(Role::Border).opacity(0.45))
                             .child(img(art).w_full().h_full().object_fit(ObjectFit::Cover)),
                     ),
             )

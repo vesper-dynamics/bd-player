@@ -95,12 +95,7 @@ impl PlayerState {
     /// Navigate the folder browser to `dir` immediately.
     pub fn open_folder(&mut self, dir: PathBuf) {
         let (subfolders, folder_tracks) = list_folder_contents(&dir);
-        self.status_message = format!(
-            "{} folder(s) · {} track(s) in {}",
-            subfolders.len(),
-            folder_tracks.len(),
-            dir.display()
-        );
+        self.status_message.clear();
         self.current_folder = dir;
         self.subfolders = subfolders;
         self.folder_tracks = folder_tracks;

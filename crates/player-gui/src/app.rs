@@ -1,23 +1,24 @@
 //! Root GPUI view wiring titlebar, folder sidebar, multi-queue tracks, and audio polling.
 
 use crate::sidebar::render_sidebar;
-use crate::tracks::render_tracks_pane;
+use crate::tracks::{render_search, render_tabs, render_tracks_pane};
 use crate::transport::{clamped_seek, render_transport};
 use crate::{
     mpris::{Action, Handle as MprisHandle, Projection},
     scrollbar::ScrollbarState,
 };
 use bd_gui::{
-    ButtonVariant, Role, TextField, button_variant, color, drag_spacer, pill, titlebar_shell,
+    ButtonVariant, Icon, Role, TextField, button_variant, color, drag_spacer, icon_button,
+    keyboard_group, titlebar_shell,
 };
 use bd_player_core::{
     ArtFormat, AudioEngine, AudioSnapshot, PlayerState, ViewMode, list_tracks_recursive,
     load_album_art,
 };
 use gpui::{
-    Bounds, Context, Decorations, Entity, FocusHandle, Focusable, FontWeight, Image, ImageFormat,
-    KeyDownEvent, MouseButton, PathPromptOptions, Pixels, ScrollStrategy, SharedString,
-    UniformListScrollHandle, Window, div, prelude::*, px,
+    Bounds, Context, Decorations, Entity, FocusHandle, Focusable, Image, ImageFormat, KeyDownEvent,
+    MouseButton, PathPromptOptions, Pixels, ScrollStrategy, SharedString, UniformListScrollHandle,
+    Window, div, prelude::*, px,
 };
 use std::cell::Cell;
 use std::path::PathBuf;
@@ -39,6 +40,8 @@ pub struct PlayerView {
     pub rename_field: Entity<TextField>,
     /// True while the inline queue rename editor is visible.
     pub renaming_queue: bool,
+    /// The anchored secondary-action menu is open.
+    pub(crate) more_open: bool,
     /// Cached album art for the currently playing track.
     pub current_art: Option<Arc<Image>>,
     /// Smooth scrollbar state for the left folder list.
@@ -74,14 +77,8 @@ impl PlayerView {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let search_field = cx.new(|cx| {
-            TextField::new(
-                "Fuzzy filter",
-                "Fuzzy filter tracks & folders (/)…",
-                "",
-                512,
-                cx,
-            )
-            .expect("empty valid")
+            TextField::new("Filter tracks and folders", "Filter…", "", 512, cx)
+                .expect("empty valid")
         });
         let rename_field = cx.new(|cx| {
             TextField::new("Queue name", "Queue name…", "", 128, cx).expect("empty valid")
@@ -118,6 +115,7 @@ impl PlayerView {
             search_field,
             rename_field,
             renaming_queue: false,
+            more_open: false,
             current_art: None,
             folder_scrollbar: ScrollbarState::new(),
             track_scrollbar: ScrollbarState::new(),
@@ -548,6 +546,15 @@ impl PlayerView {
             .focus_handle(cx)
             .is_focused(window);
         let key = event.keystroke.key.as_str();
+        if key == "escape" && self.more_open {
+            self.dismiss_more(window, cx);
+            window.prevent_default();
+            cx.stop_propagation();
+            return;
+        }
+        if window.default_prevented() {
+            return;
+        }
 
         if rename_focused {
             match key {
@@ -667,82 +674,145 @@ impl PlayerView {
         }
     }
 
-    fn render_titlebar(&mut self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
-        let client = matches!(window.window_decorations(), Decorations::Client { .. });
-        let controls = window.window_controls();
-        let maximized = window.is_maximized();
-        let theme_label = if bd_gui::theme_sync_error(cx).is_some() {
-            "Theme settings!"
-        } else {
-            bd_gui::active_theme().label()
-        };
+    fn dismiss_more(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.more_open = false;
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
 
-        let brand = div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .px_2()
-            .h_full()
-            .child(
-                div()
-                    .text_size(px(13.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(color(Role::Body))
-                    .child("bd-player"),
+    fn render_titlebar(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
+        let client = matches!(window.window_decorations(), Decorations::Client { .. });
+        let compact = window.viewport_size().width < px(980.);
+        let tab_width = self
+            .state
+            .queues
+            .iter()
+            .map(|q| 40. + q.name.chars().count().min(20) as f32 * 7.5)
+            .sum::<f32>()
+            + 150.;
+        let room = (f32::from(window.viewport_size().width) - 500.).max(100.);
+        titlebar_shell()
+            .when(
+                client && !window.is_maximized() && !window.is_fullscreen(),
+                |d| d.rounded_t_xl(),
             )
             .child(
-                div()
-                    .text_size(px(11.5))
-                    .text_color(color(Role::Muted))
-                    .child("Folder-first offline music player"),
+                button_variant("btn-browse-dir", "Open folder", ButtonVariant::Ghost).on_click(
+                    cx.listener(|this, _, w, cx| {
+                        this.dismiss_more(w, cx);
+                        this.choose_folder(cx)
+                    }),
+                ),
+            )
+            .when(!compact, |d| {
+                d.child(
+                    div()
+                        .w(px(tab_width.min(room)))
+                        .child(render_tabs(self, cx)),
+                )
+            })
+            .child(drag_spacer(client))
+            .when(!compact, |d| {
+                d.child(div().w(px(190.)).child(render_search(self, cx)))
+            })
+            .child(
+                icon_button("more", Icon::Menu, "More actions", self.more_open).on_click(
+                    cx.listener(|this, _, w, cx| {
+                        if this.more_open {
+                            this.dismiss_more(w, cx);
+                        } else {
+                            this.more_open = true;
+                            cx.notify();
+                        }
+                    }),
+                ),
             )
             .when(client, |d| {
-                d.on_mouse_down(MouseButton::Left, |event, window, _| {
-                    if event.click_count == 2 {
-                        window.zoom_window();
-                    } else {
-                        window.start_window_move();
-                    }
-                })
-                .on_mouse_down(MouseButton::Right, |e, w, _| w.show_window_menu(e.position))
-            });
+                d.child(bd_gui::header_window_buttons(
+                    window,
+                    cx.listener(|this, _, w, _| {
+                        this.state.save_session();
+                        w.remove_window();
+                    }),
+                ))
+            })
+    }
 
-        titlebar_shell()
-            .child(brand)
-            .child(drag_spacer(client))
+    fn more(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let ghost = ButtonVariant::Ghost;
+        bd_gui::card()
+            .id("more-menu")
+            .absolute()
+            .right(bd_gui::header_menu_right(window))
+            .top(px(bd_gui::HEADER_HEIGHT + 1.))
+            .w(px(225.))
+            .max_h((window.viewport_size().height - px(92.)).max(px(100.)))
+            .overflow_y_scroll()
+            .occlude()
+            .shadow_lg()
+            .p_2()
+            .gap_1()
+            .flex()
+            .flex_col()
+            .when(self.state.view_mode == ViewMode::Queue, |d| {
+                d.child(
+                    button_variant("btn-rename-queue", "Rename queue", ghost).on_click(
+                        cx.listener(|this, _, w, cx| {
+                            this.dismiss_more(w, cx);
+                            this.start_rename_queue(w, cx);
+                        }),
+                    ),
+                )
+                .when(!self.state.queue().tracks.is_empty(), |d| {
+                    d.child(
+                        button_variant("btn-clear-queue", "Clear queue", ghost).on_click(
+                            cx.listener(|this, _, w, cx| {
+                                this.dismiss_more(w, cx);
+                                if this.state.clear_active_queue() {
+                                    this.stop_audio();
+                                }
+                                this.state.save_session();
+                                cx.notify();
+                            }),
+                        ),
+                    )
+                })
+                .when(self.state.queues.len() > 1, |d| {
+                    d.child(
+                        button_variant("btn-delete-queue", "Delete queue", ghost).on_click(
+                            cx.listener(|this, _, w, cx| {
+                                this.dismiss_more(w, cx);
+                                let idx = this.state.active_queue;
+                                if this.state.close_queue(idx) {
+                                    this.stop_audio();
+                                }
+                                this.state.save_session();
+                                cx.notify();
+                            }),
+                        ),
+                    )
+                })
+            })
             .child(
-                pill("btn-theme", theme_label, false).on_click(cx.listener(|_, _, _, cx| {
+                button_variant(
+                    "btn-theme",
+                    format!("Theme · {}", bd_gui::active_theme().label()),
+                    ghost,
+                )
+                .on_click(cx.listener(|this, _, w, cx| {
+                    this.dismiss_more(w, cx);
                     bd_gui::theme_sync::choose_next_shared_theme(cx);
                     cx.notify();
                 })),
             )
-            .when(client, |d| {
-                d.child(div().mx_1().h(px(14.)).w(px(1.)).bg(color(Role::Border)))
-                    .when(controls.minimize, |d| {
-                        d.child(
-                            button_variant("win-min", "—", ButtonVariant::Ghost)
-                                .on_click(|_, w, _| w.minimize_window()),
-                        )
-                    })
-                    .when(controls.maximize, |d| {
-                        d.child(
-                            button_variant(
-                                "win-max",
-                                if maximized { "❐" } else { "□" },
-                                ButtonVariant::Ghost,
-                            )
-                            .on_click(|_, w, _| w.zoom_window()),
-                        )
-                    })
-                    .child(
-                        button_variant("win-close", "×", ButtonVariant::Ghost).on_click(
-                            cx.listener(|this, _, w, _| {
-                                this.state.save_session();
-                                w.remove_window();
-                            }),
-                        ),
-                    )
-            })
+            .child(
+                button_variant("now-playing-menu", "Go to playing track", ghost).on_click(
+                    cx.listener(|this, _, w, cx| {
+                        this.dismiss_more(w, cx);
+                        this.jump_to_playing(cx);
+                    }),
+                ),
+            )
     }
 }
 
@@ -763,8 +833,15 @@ impl gpui::Render for PlayerView {
             self.last_window_title = desired_title;
         }
 
-        div()
+        let compact = window.viewport_size().width < px(980.);
+        keyboard_group(div().relative())
             .id("bd-player-root")
+            .when(
+                matches!(window.window_decorations(), Decorations::Client { .. })
+                    && !window.is_maximized()
+                    && !window.is_fullscreen(),
+                |d| d.rounded_xl().overflow_hidden(),
+            )
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::handle_key_down))
             .size_full()
@@ -781,28 +858,44 @@ impl gpui::Render for PlayerView {
                     .flex()
                     .overflow_hidden()
                     .child(render_sidebar(self, &self.folder_scroll, cx))
-                    .child(render_tracks_pane(self, &self.track_scroll, cx)),
+                    .child(render_tracks_pane(self, &self.track_scroll, compact, cx)),
             )
             // Transport bar
             .child(render_transport(self, cx))
-            // Status footer
-            .child(
-                div()
-                    .h(px(24.))
-                    .px_3()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .bg(bd_gui::canvas_bg())
-                    .border_t_1()
-                    .border_color(color(Role::Border))
-                    .text_size(px(11.))
-                    .text_color(color(Role::Muted))
-                    .child(SharedString::from(self.state.status_message.clone()))
-                    .child(
-                        "Space: Play/Pause · ←/→: Seek ±5s · N/P: Next/Prev · C: Current · M: Mute",
-                    ),
+            // Feedback appears only in response to an operation, without a permanent shortcut strip.
+            .when(
+                !self.state.status_message.is_empty() || bd_gui::theme_sync_error(cx).is_some(),
+                |d| {
+                    d.child(
+                        div()
+                            .px_3()
+                            .py_1()
+                            .text_size(px(11.))
+                            .text_color(color(Role::Muted))
+                            .truncate()
+                            .child(SharedString::from(self.state.status_message.clone()))
+                            .when(bd_gui::theme_sync_error(cx).is_some(), |d| {
+                                d.child(" · Theme settings unavailable")
+                            }),
+                    )
+                },
             )
+            .when(self.more_open, |d| {
+                d.child(gpui::deferred(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .top(px(bd_gui::HEADER_HEIGHT + 1.))
+                        .bottom_0()
+                        .occlude()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, w, cx| this.dismiss_more(w, cx)),
+                        ),
+                ))
+                .child(gpui::deferred(self.more(window, cx)).with_priority(1))
+            })
             .children(bd_gui::resize_grips(window))
     }
 }

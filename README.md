@@ -59,7 +59,7 @@ The installer creates or updates a binary symlink in `~/.local/bin` and installs
 | / or Ctrl+F | Focus fuzzy folder and track search |
 | J / K or ↑ / ↓ | Navigate visible tracks |
 
-Click the theme name in the title bar to cycle through all twelve shared Baby Dragon desktop themes.
+Select Theme in the hamburger menu to cycle through the shared Baby Dragon desktop themes. The same menu holds queue management and a shortcut to the playing track.
 
 The theme switcher follows the shared Baby Dragon appearance setting. A deliberate theme selection updates `~/.config/baby-dragon/settings.json` (or XDG_CONFIG_HOME) and repaints other running updated GUI applications. No shared theme settings file is created on startup. Older running binaries must be restarted once to opt in to live synchronization.
 
@@ -90,6 +90,8 @@ signals using synthetic snapshots. They do not launch the GUI, play music, claim
 a host bus service, or change the user's current player.
 
 ## Development
+
+Run `./scripts/visual-smoke` for a private native Wayland fixture with silent generated files and actual queue/menu input. It uses no host session or music collection.
 
 | Crate | Responsibility |
 | --- | --- |
