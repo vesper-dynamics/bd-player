@@ -10,6 +10,10 @@ A native, offline Rust music player for the [Baby Dragon suite](https://github.c
 
 [Build and run](#build-and-run) · [Controls and appearance](#controls-and-appearance) · [Media keys](#media-keys-and-desktop-integration) · [Development](#development)
 
+![Folder browser and independent queue tabs in bd-player](assets/screenshots/main.png)
+
+*A native Wayland window showing the folder browser, independent queues and transport controls. All tracks shown are generated silent test files.*
+
 ## Highlights
 
 - **Folder-first browser:** Navigate your real directory tree without waiting for a library index or artist/album scraping.
@@ -22,6 +26,8 @@ A native, offline Rust music player for the [Baby Dragon suite](https://github.c
 ## Build and run
 
 Requires Linux, the pinned Rust toolchain (`1.100.1`), the GPUI Linux development libraries, and ALSA development headers for audio. Baby Dragon libraries are local sibling checkouts rather than crates.io releases.
+
+On Arch Linux, common build prerequisites are `base-devel`, `rustup`, `clang`, `cmake`, `pkgconf`, `python`, `wayland`, `libxcb`, `libxkbcommon`, `libxkbcommon-x11`, `fontconfig`, `freetype2`, `mesa`, `libglvnd`, and `vulkan-icd-loader`, with a working Vulkan driver and installed fonts. The player also needs `alsa-lib` and `dbus`.
 
 From a shared workspace directory, clone these repositories next to each other (skip any you already have):
 

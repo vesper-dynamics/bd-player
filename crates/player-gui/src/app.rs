@@ -735,12 +735,12 @@ impl PlayerView {
                         )
                     })
                     .child(
-                        button_variant("win-close", "×", ButtonVariant::Ghost)
-                            .hover(|s| s.bg(color(Role::Error)).text_color(color(Role::Body)))
-                            .on_click(cx.listener(|this, _, w, _| {
+                        button_variant("win-close", "×", ButtonVariant::Ghost).on_click(
+                            cx.listener(|this, _, w, _| {
                                 this.state.save_session();
                                 w.remove_window();
-                            })),
+                            }),
+                        ),
                     )
             })
     }
