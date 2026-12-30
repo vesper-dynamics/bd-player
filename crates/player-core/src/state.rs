@@ -420,11 +420,7 @@ impl PlayerState {
         let mut scored: Vec<(i32, usize)> = source
             .iter()
             .enumerate()
-            .filter_map(|(i, t)| {
-                let s1 = fuzzy_score(query, &t.title);
-                let s2 = fuzzy_score(query, &t.folder_name).map(|s| s - 10);
-                s1.max(s2).map(|score| (score, i))
-            })
+            .filter_map(|(i, t)| track_search_score(query, t).map(|score| (score, i)))
             .collect();
         scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
         Some(scored.into_iter().map(|(_, i)| i).collect())
@@ -493,6 +489,62 @@ impl PlayerState {
         };
         crate::session::enqueue(path, session);
     }
+}
+
+/// Score a track against a user filter query, prioritizing actual `artist` and `title`
+/// metadata (and falling back to filename stem when tags are absent).
+///
+/// Every whitespace-separated query token must match as a case-insensitive substring
+/// of the track's artist or title (or filename fallback), avoiding arbitrary
+/// scattered-letter matches across unrelated parent folders.
+#[must_use]
+pub fn track_search_score(query: &str, track: &Track) -> Option<i32> {
+    let tokens: Vec<String> = query
+        .split_whitespace()
+        .map(str::to_ascii_lowercase)
+        .filter(|t| !t.is_empty())
+        .collect();
+    if tokens.is_empty() {
+        return Some(0);
+    }
+
+    let artist = track
+        .artist
+        .as_deref()
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    let title = track.title.to_ascii_lowercase();
+    let fallback_stem = track
+        .path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    let use_fallback = artist.is_empty() && fallback_stem != title;
+
+    let mut total = 0i32;
+    for token in &tokens {
+        let mut best: Option<i32> = None;
+        if !artist.is_empty()
+            && let Some(pos) = artist.find(token.as_str())
+        {
+            let score = 120 - (pos.min(40) as i32) + if pos == 0 { 30 } else { 0 };
+            best = Some(best.map_or(score, |b| b.max(score)));
+        }
+        if let Some(pos) = title.find(token.as_str()) {
+            let score = 100 - (pos.min(40) as i32) + if pos == 0 { 25 } else { 0 };
+            best = Some(best.map_or(score, |b| b.max(score)));
+        }
+        if best.is_none()
+            && use_fallback
+            && let Some(pos) = fallback_stem.find(token.as_str())
+        {
+            let score = 60 - (pos.min(40) as i32);
+            best = Some(score);
+        }
+        total += best?;
+    }
+    Some(total)
 }
 
 /// Format a [`Duration`] as `M:SS`.
@@ -601,6 +653,7 @@ mod tests {
         let extra = Track {
             path: dir.path().join("extra.mp3"),
             title: "Extra".into(),
+            artist: None,
             folder_name: "root".into(),
             format: "MP3".into(),
             file_size: 4,
@@ -631,6 +684,7 @@ mod tests {
         let track = |name: &str| Track {
             path: dir.path().join(name),
             title: name.into(),
+            artist: None,
             folder_name: "fixture".into(),
             format: "WAV".into(),
             file_size: 0,
@@ -656,5 +710,72 @@ mod tests {
         assert!(state.remove_from_queue(0));
         assert_eq!(state.playback_queue, None);
         assert_eq!(state.queue().current_track().unwrap().title, "b");
+    }
+
+    #[test]
+    fn metadata_search_prioritizes_artist_and_title_tags_with_filename_fallback() {
+        let dir = tempdir().unwrap();
+        let make_id3 = |artist: &str, title: &str| -> Vec<u8> {
+            let frame = |id: &[u8; 4], text: &str| -> Vec<u8> {
+                let mut payload = vec![3u8];
+                payload.extend_from_slice(text.as_bytes());
+                let mut out = Vec::new();
+                out.extend_from_slice(id);
+                out.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+                out.extend_from_slice(&[0, 0]);
+                out.extend_from_slice(&payload);
+                out
+            };
+            let mut body = frame(b"TPE1", artist);
+            body.extend_from_slice(&frame(b"TIT2", title));
+            let size = body.len();
+            let mut out = vec![
+                b'I',
+                b'D',
+                b'3',
+                3,
+                0,
+                0,
+                ((size >> 21) & 0x7f) as u8,
+                ((size >> 14) & 0x7f) as u8,
+                ((size >> 7) & 0x7f) as u8,
+                (size & 0x7f) as u8,
+            ];
+            out.extend_from_slice(&body);
+            out
+        };
+        let album_dir = dir.path().join("random_parent_folder");
+        std::fs::create_dir(&album_dir).unwrap();
+        std::fs::write(
+            album_dir.join("01_track.mp3"),
+            make_id3("Boards of Canada", "Roygbiv"),
+        )
+        .unwrap();
+        std::fs::write(
+            album_dir.join("02_track.mp3"),
+            make_id3("Aphex Twin", "Xtal"),
+        )
+        .unwrap();
+        std::fs::write(album_dir.join("03 - Untagged Sunset.mp3"), b"raw bytes").unwrap();
+
+        let mut state = PlayerState::from_session(Some(album_dir), None);
+        // Searching by artist matches only the tagged artist
+        state.set_search("boards".to_string());
+        let hits = state.filtered_track_indices().unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(state.folder_tracks[hits[0]].title, "Roygbiv");
+
+        // Searching by parent folder name does not pollute artist/title results
+        state.set_search("random_parent".to_string());
+        assert!(state.filtered_track_indices().unwrap().is_empty());
+
+        // Untagged file falls back cleanly to its filename stem
+        state.set_search("sunset".to_string());
+        let fallback_hits = state.filtered_track_indices().unwrap();
+        assert_eq!(fallback_hits.len(), 1);
+        assert_eq!(
+            state.folder_tracks[fallback_hits[0]].title,
+            "03 - Untagged Sunset"
+        );
     }
 }

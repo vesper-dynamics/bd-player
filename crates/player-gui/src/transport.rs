@@ -1,7 +1,7 @@
 //! Bottom transport bar: Now Playing, seek bar, play/pause/next/prev, shuffle, repeat, volume.
 
 use crate::app::PlayerView;
-use bd_gui::{ButtonVariant, Icon, Role, button_variant, color, icon_button};
+use bd_gui::{ButtonVariant, Icon, Role, Shape, button_variant, color, icon_button, icon_view};
 use bd_player_core::format_time;
 use gpui::{
     Bounds, Context, Div, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
@@ -192,31 +192,50 @@ pub fn render_transport(view: &PlayerView, cx: &mut Context<PlayerView>) -> Div 
                                 ),
                         ),
                 )
-                // Main playback buttons
+                // Main playback buttons (icon-first Material Symbols Rounded)
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .gap_2()
                         .child(
-                            button_variant("btn-prev", "Previous", ButtonVariant::Ghost).on_click(
-                                cx.listener(|this, _, _, cx| {
+                            icon_button("btn-prev", Icon::SkipPrevious, "Previous track", false)
+                                .on_click(cx.listener(|this, _, _, cx| {
                                     this.play_prev(cx);
-                                }),
-                            ),
+                                })),
                         )
                         .child(
-                            button_variant(
-                                "btn-play-pause",
-                                if snap.is_playing { "Pause" } else { "Play" },
-                                ButtonVariant::Primary,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.toggle_play_pause(cx);
-                            })),
+                            div()
+                                .id("btn-play-pause")
+                                .role(gpui::Role::Button)
+                                .aria_label(if snap.is_playing { "Pause" } else { "Play" })
+                                .tab_index(0)
+                                .focus_visible(|d| d.border_2().border_color(color(Role::Accent)))
+                                .size(px(38.))
+                                .rounded(Shape::full())
+                                .bg(color(Role::Focus))
+                                .border_1()
+                                .border_color(color(Role::Accent).opacity(0.55))
+                                .hover(|d| d.bg(color(Role::Hover)))
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(icon_view(
+                                    if snap.is_playing {
+                                        Icon::Pause
+                                    } else {
+                                        Icon::Play
+                                    },
+                                    22.,
+                                    Role::Accent,
+                                ))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.toggle_play_pause(cx);
+                                })),
                         )
                         .child(
-                            button_variant("btn-next", "Next", ButtonVariant::Ghost).on_click(
+                            icon_button("btn-next", Icon::SkipNext, "Next track", false).on_click(
                                 cx.listener(|this, _, _, cx| {
                                     this.play_next(false, cx);
                                 }),
@@ -230,18 +249,15 @@ pub fn render_transport(view: &PlayerView, cx: &mut Context<PlayerView>) -> Div 
                         .items_center()
                         .gap_2()
                         .child(
-                            button_variant(
+                            icon_button(
                                 "btn-shuffle",
+                                Icon::Shuffle,
                                 if view.state.shuffle {
-                                    "Shuffle: ON"
+                                    "Shuffle on"
                                 } else {
-                                    "Shuffle"
+                                    "Shuffle off"
                                 },
-                                if view.state.shuffle {
-                                    ButtonVariant::Primary
-                                } else {
-                                    ButtonVariant::Ghost
-                                },
+                                view.state.shuffle,
                             )
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.state.shuffle = !this.state.shuffle;
@@ -250,14 +266,15 @@ pub fn render_transport(view: &PlayerView, cx: &mut Context<PlayerView>) -> Div 
                             })),
                         )
                         .child(
-                            button_variant(
+                            icon_button(
                                 "btn-repeat",
-                                view.state.repeat.label(),
-                                if view.state.repeat != bd_player_core::RepeatMode::Off {
-                                    ButtonVariant::Primary
+                                if view.state.repeat == bd_player_core::RepeatMode::Track {
+                                    Icon::RepeatOne
                                 } else {
-                                    ButtonVariant::Ghost
+                                    Icon::Repeat
                                 },
+                                view.state.repeat.label(),
+                                view.state.repeat != bd_player_core::RepeatMode::Off,
                             )
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.state.repeat = this.state.repeat.next();

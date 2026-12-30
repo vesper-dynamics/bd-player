@@ -697,6 +697,18 @@ impl PlayerView {
                 |d| d.rounded_t_xl(),
             )
             .child(
+                icon_button("more", Icon::Menu, "Menu", self.more_open).on_click(cx.listener(
+                    |this, _, w, cx| {
+                        if this.more_open {
+                            this.dismiss_more(w, cx);
+                        } else {
+                            this.more_open = true;
+                            cx.notify();
+                        }
+                    },
+                )),
+            )
+            .child(
                 button_variant("btn-browse-dir", "Open folder", ButtonVariant::Ghost).on_click(
                     cx.listener(|this, _, w, cx| {
                         this.dismiss_more(w, cx);
@@ -711,22 +723,10 @@ impl PlayerView {
                         .child(render_tabs(self, cx)),
                 )
             })
-            .child(drag_spacer(client))
+            .child(drag_spacer(client).min_w(px(64.)))
             .when(!compact, |d| {
                 d.child(div().w(px(190.)).child(render_search(self, cx)))
             })
-            .child(
-                icon_button("more", Icon::Menu, "More actions", self.more_open).on_click(
-                    cx.listener(|this, _, w, cx| {
-                        if this.more_open {
-                            this.dismiss_more(w, cx);
-                        } else {
-                            this.more_open = true;
-                            cx.notify();
-                        }
-                    }),
-                ),
-            )
             .when(client, |d| {
                 d.child(bd_gui::header_window_buttons(
                     window,
@@ -740,20 +740,15 @@ impl PlayerView {
 
     fn more(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ghost = ButtonVariant::Ghost;
-        bd_gui::card()
+        bd_gui::header_menu_dropdown()
             .id("more-menu")
             .absolute()
-            .right(bd_gui::header_menu_right(window))
-            .top(px(bd_gui::HEADER_HEIGHT + 1.))
+            .left(px(8.))
+            .top(px(bd_gui::HEADER_HEIGHT + 2.))
             .w(px(225.))
             .max_h((window.viewport_size().height - px(92.)).max(px(100.)))
             .overflow_y_scroll()
             .occlude()
-            .shadow_lg()
-            .p_2()
-            .gap_1()
-            .flex()
-            .flex_col()
             .when(self.state.view_mode == ViewMode::Queue, |d| {
                 d.child(
                     button_variant("btn-rename-queue", "Rename queue", ghost).on_click(

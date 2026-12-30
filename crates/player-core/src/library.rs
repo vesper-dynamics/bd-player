@@ -69,14 +69,17 @@ pub fn list_tracks_recursive(dir: &Path) -> Vec<Track> {
     result
 }
 
-/// Construct a [`Track`] from a file path and byte length.
+/// Construct a [`Track`] from a file path and byte length, reading embedded artist/title tags
+/// with a filename fallback when tags are missing.
 #[must_use]
 pub fn track_from_path(path: &Path, file_size: u64) -> Track {
-    let title = path
+    let tags = crate::tags::read_tags(path);
+    let fallback_title = path
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("<untitled>")
         .to_string();
+    let title = tags.title.unwrap_or(fallback_title);
     let folder_name = path
         .parent()
         .and_then(|p| p.file_name())
@@ -92,6 +95,7 @@ pub fn track_from_path(path: &Path, file_size: u64) -> Track {
     Track {
         path: path.to_path_buf(),
         title,
+        artist: tags.artist,
         folder_name,
         format,
         file_size,

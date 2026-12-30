@@ -8,8 +8,11 @@ use std::path::PathBuf;
 pub struct Track {
     /// Full file path on disk.
     pub path: PathBuf,
-    /// Display title (derived from filename stem without extension).
+    /// Display title (tag title when present, otherwise filename stem).
     pub title: String,
+    /// Artist name from embedded audio tags, if present.
+    #[serde(default)]
+    pub artist: Option<String>,
     /// Parent folder name for quick context in queue views.
     pub folder_name: String,
     /// File extension in uppercase (e.g. `"MP3"`, `"FLAC"`).

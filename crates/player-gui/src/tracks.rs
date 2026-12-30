@@ -201,6 +201,7 @@ pub fn render_tracks_pane(
                                                     == Some(track_idx)));
                                     let is_selected = selected_vis == Some(vis_idx);
                                     let title = track.title.clone();
+                                    let artist = track.artist.clone();
                                     let folder = track.folder_name.clone();
                                     let fmt = track.format.clone();
                                     let track_clone = track.clone();
@@ -259,16 +260,32 @@ pub fn render_tracks_pane(
                                                     format!("{}", track_idx + 1)
                                                 }),
                                         )
-                                        // Track title
+                                        // Track title (and artist tag when present)
                                         .child(
                                             div()
                                                 .flex_1()
+                                                .min_w(px(0.))
                                                 .overflow_hidden()
-                                                .whitespace_nowrap()
-                                                .when(is_playing, |d| {
-                                                    d.font_weight(FontWeight::SEMIBOLD)
-                                                })
-                                                .child(SharedString::from(title)),
+                                                .flex()
+                                                .items_center()
+                                                .gap_2()
+                                                .child(
+                                                    div()
+                                                        .truncate()
+                                                        .when(is_playing, |d| {
+                                                            d.font_weight(FontWeight::SEMIBOLD)
+                                                        })
+                                                        .child(SharedString::from(title)),
+                                                )
+                                                .when_some(artist, |d, a| {
+                                                    d.child(
+                                                        div()
+                                                            .truncate()
+                                                            .text_size(px(11.5))
+                                                            .text_color(color(Role::Muted))
+                                                            .child(SharedString::from(a)),
+                                                    )
+                                                }),
                                         )
                                         // Parent folder label in Queue mode
                                         .when(mode == ViewMode::Queue, |d| {
