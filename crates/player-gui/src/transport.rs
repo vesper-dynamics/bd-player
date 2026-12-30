@@ -1,7 +1,10 @@
 //! Bottom transport bar: Now Playing, seek bar, play/pause/next/prev, shuffle, repeat, volume.
 
 use crate::app::PlayerView;
-use bd_gui::{ButtonVariant, Icon, Role, Shape, button_variant, color, icon_button, icon_view};
+use bd_gui::{
+    Icon, Role, color, icon_button, icon_view,
+    media_controls::{media_island, transport_button},
+};
 use bd_player_core::format_time;
 use gpui::{
     Bounds, Context, Div, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
@@ -10,30 +13,42 @@ use gpui::{
 use std::time::Duration;
 
 /// Render the bottom playback transport bar.
-pub fn render_transport(view: &PlayerView, cx: &mut Context<PlayerView>) -> Div {
+pub fn render_transport(view: &PlayerView, width: f32, cx: &mut Context<PlayerView>) -> Div {
     let snap = &view.audio_snap;
     // Audio-thread snapshot is the source of truth, even while browsing another queue.
+    let current = view.state.playback_queue().current_track();
     let (title, subtitle) = if let Some(path) = snap
         .current_path
         .as_ref()
         .filter(|_| snap.is_playing || snap.is_paused)
     {
+        if let Some(track) = current.filter(|track| &track.path == path) {
+            (
+                track.title.clone(),
+                track
+                    .artist
+                    .clone()
+                    .unwrap_or_else(|| track.folder_name.clone()),
+            )
+        } else {
+            (
+                path.file_stem().map_or_else(
+                    || "Unknown track".into(),
+                    |s| s.to_string_lossy().into_owned(),
+                ),
+                String::new(),
+            )
+        }
+    } else if let Some(track) = current {
         (
-            path.file_stem().map_or_else(
-                || "Unknown track".into(),
-                |s| s.to_string_lossy().into_owned(),
-            ),
-            path.parent()
-                .and_then(|p| p.file_name())
-                .map_or_else(String::new, |s| s.to_string_lossy().into_owned()),
+            track.title.clone(),
+            track
+                .artist
+                .clone()
+                .unwrap_or_else(|| track.folder_name.clone()),
         )
-    } else if let Some(track) = view.state.playback_queue().current_track() {
-        (format!("Ready: {}", track.title), track.folder_name.clone())
     } else {
-        (
-            "Nothing playing".into(),
-            "Select a folder and click any track".into(),
-        )
+        ("Nothing playing".into(), "Choose a track".into())
     };
 
     let pos_text = format_time(snap.position);
@@ -53,6 +68,7 @@ pub fn render_transport(view: &PlayerView, cx: &mut Context<PlayerView>) -> Div 
         })
         .unwrap_or(0.0);
 
+    let wide = width >= 720.;
     let vol_pct = (view.state.volume * 100.0).round() as u32;
 
     div()
@@ -60,12 +76,10 @@ pub fn render_transport(view: &PlayerView, cx: &mut Context<PlayerView>) -> Div 
         .flex_none()
         .flex()
         .flex_col()
-        .bg(color(Role::Panel))
-        .border_t_1()
-        .border_color(color(Role::Border).opacity(0.45))
+        .bg(bd_gui::canvas_bg())
         .px_4()
         .py_2()
-        .gap_2()
+        .gap_1()
         // Seek / progress bar row
         .child(
             div()
@@ -79,28 +93,7 @@ pub fn render_transport(view: &PlayerView, cx: &mut Context<PlayerView>) -> Div 
                         .text_color(color(Role::Muted))
                         .child(pos_text),
                 )
-                .child(
-                    div()
-                        .flex_1()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .child(
-                            button_variant("seek-back", "-10s", ButtonVariant::Ghost).on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.seek_relative(-10, cx);
-                                }),
-                            ),
-                        )
-                        .child(render_seek_bar(view, progress, snap.duration, cx))
-                        .child(
-                            button_variant("seek-fwd", "+10s", ButtonVariant::Ghost).on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.seek_relative(10, cx);
-                                }),
-                            ),
-                        ),
-                )
+                .child(render_seek_bar(view, progress, snap.duration, cx))
                 .child(
                     div()
                         .w(px(96.))
@@ -118,194 +111,188 @@ pub fn render_transport(view: &PlayerView, cx: &mut Context<PlayerView>) -> Div 
                 .flex()
                 .items_center()
                 .justify_between()
-                .flex_wrap()
+                .when(!wide, |d| d.flex_wrap())
                 .gap_2()
                 // Album art + track info (click to jump directly to playing track)
                 .child(
-                    div()
-                        .id("now-playing-jump")
-                        .flex_1()
-                        .min_w(px(160.))
-                        .px_1()
-                        .py(px(2.))
-                        .rounded_lg()
-                        .flex()
-                        .items_center()
-                        .gap_3()
-                        .overflow_hidden()
-                        .cursor_pointer()
-                        .hover(|d| d.bg(color(Role::Hover)))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.jump_to_playing(cx);
-                        }))
-                        .child(if let Some(ref art) = view.current_art {
-                            div()
-                                .w(px(44.))
-                                .h(px(44.))
-                                .flex_none()
-                                .rounded_lg()
-                                .overflow_hidden()
-                                .border_1()
-                                .border_color(color(Role::Border).opacity(0.45))
-                                .child(
-                                    img(art.clone())
-                                        .w_full()
-                                        .h_full()
-                                        .object_fit(ObjectFit::Cover),
-                                )
-                        } else {
-                            div()
-                                .w(px(44.))
-                                .h(px(44.))
-                                .flex_none()
-                                .rounded_lg()
-                                .bg(color(Role::Raised))
-                                .border_1()
-                                .border_color(color(Role::Border).opacity(0.45))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_size(px(16.))
-                                .text_color(color(Role::Muted))
-                                .child("♪")
-                        })
-                        .child(
-                            div()
-                                .flex_1()
-                                .flex()
-                                .flex_col()
-                                .overflow_hidden()
-                                .child(
-                                    div()
-                                        .text_size(px(13.))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(color(Role::Body))
-                                        .whitespace_nowrap()
-                                        .child(SharedString::from(title.clone())),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(11.5))
-                                        .text_color(color(Role::Muted))
-                                        .whitespace_nowrap()
-                                        .child(SharedString::from(subtitle.clone())),
-                                ),
-                        ),
-                )
-                // Main playback buttons (icon-first Material Symbols Rounded)
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            icon_button("btn-prev", Icon::SkipPrevious, "Previous track", false)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.play_prev(cx);
-                                })),
-                        )
-                        .child(
-                            div()
-                                .id("btn-play-pause")
-                                .role(gpui::Role::Button)
-                                .aria_label(if snap.is_playing { "Pause" } else { "Play" })
-                                .tab_index(0)
-                                .focus_visible(|d| d.border_2().border_color(color(Role::Accent)))
-                                .size(px(38.))
-                                .rounded(Shape::full())
-                                .bg(color(Role::Focus))
-                                .border_1()
-                                .border_color(color(Role::Accent).opacity(0.55))
-                                .hover(|d| d.bg(color(Role::Hover)))
-                                .cursor_pointer()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(icon_view(
-                                    if snap.is_playing {
-                                        Icon::Pause
-                                    } else {
-                                        Icon::Play
-                                    },
-                                    22.,
-                                    Role::Accent,
-                                ))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.toggle_play_pause(cx);
-                                })),
-                        )
-                        .child(
-                            icon_button("btn-next", Icon::SkipNext, "Next track", false).on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.play_next(false, cx);
-                                }),
+                    div().flex_1().min_w(px(160.)).flex().items_center().child(
+                        media_island()
+                            .id("now-playing-jump")
+                            .flex_1()
+                            .min_w(px(0.))
+                            .max_w(px(if wide { 350. } else { width }))
+                            .px_2()
+                            .py(px(3.))
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .overflow_hidden()
+                            .cursor_pointer()
+                            .hover(|d| d.bg(color(Role::Hover)))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.jump_to_playing(cx);
+                            }))
+                            .child(if let Some(ref art) = view.current_art {
+                                div()
+                                    .w(px(44.))
+                                    .h(px(44.))
+                                    .flex_none()
+                                    .rounded_lg()
+                                    .overflow_hidden()
+                                    .border_1()
+                                    .border_color(color(Role::Border).opacity(0.45))
+                                    .child(
+                                        img(art.clone())
+                                            .w_full()
+                                            .h_full()
+                                            .object_fit(ObjectFit::Cover),
+                                    )
+                            } else {
+                                div()
+                                    .w(px(44.))
+                                    .h(px(44.))
+                                    .flex_none()
+                                    .rounded_lg()
+                                    .bg(color(Role::Raised))
+                                    .border_1()
+                                    .border_color(color(Role::Border).opacity(0.45))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_size(px(16.))
+                                    .text_color(color(Role::Muted))
+                                    .child(icon_view(Icon::Music, 22., Role::Muted))
+                            })
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .flex()
+                                    .flex_col()
+                                    .overflow_hidden()
+                                    .child(
+                                        div()
+                                            .text_size(px(13.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(color(Role::Body))
+                                            .whitespace_nowrap()
+                                            .child(SharedString::from(title.clone())),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .text_color(color(Role::Muted))
+                                            .whitespace_nowrap()
+                                            .child(SharedString::from(subtitle.clone())),
+                                    ),
                             ),
-                        ),
+                    ),
                 )
-                // Shuffle, Repeat, Volume
+                // The same transport vocabulary as the video player.
+                .child(
+                    media_island()
+                        .child(transport_button(
+                            "btn-prev",
+                            Icon::SkipPrevious,
+                            "Previous track",
+                            false,
+                            true,
+                            cx.listener(|this, _, _, cx| this.play_prev(cx)),
+                        ))
+                        .child(transport_button(
+                            "btn-play-pause",
+                            if snap.is_playing {
+                                Icon::Pause
+                            } else {
+                                Icon::Play
+                            },
+                            if snap.is_playing { "Pause" } else { "Play" },
+                            true,
+                            true,
+                            cx.listener(|this, _, _, cx| this.toggle_play_pause(cx)),
+                        ))
+                        .child(transport_button(
+                            "btn-next",
+                            Icon::SkipNext,
+                            "Next track",
+                            false,
+                            true,
+                            cx.listener(|this, _, _, cx| this.play_next(false, cx)),
+                        )),
+                )
+                // Equal side regions keep the primary controls centred on wide windows.
                 .child(
                     div()
                         .flex()
-                        .items_center()
-                        .gap_2()
+                        .justify_end()
+                        .min_w(px(0.))
+                        .when(wide, |d| d.flex_1())
                         .child(
-                            icon_button(
-                                "btn-shuffle",
-                                Icon::Shuffle,
-                                if view.state.shuffle {
-                                    "Shuffle on"
-                                } else {
-                                    "Shuffle off"
-                                },
-                                view.state.shuffle,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.state.shuffle = !this.state.shuffle;
-                                this.state.save_session();
-                                cx.notify();
-                            })),
-                        )
-                        .child(
-                            icon_button(
-                                "btn-repeat",
-                                if view.state.repeat == bd_player_core::RepeatMode::Track {
-                                    Icon::RepeatOne
-                                } else {
-                                    Icon::Repeat
-                                },
-                                view.state.repeat.label(),
-                                view.state.repeat != bd_player_core::RepeatMode::Off,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.state.repeat = this.state.repeat.next();
-                                this.state.save_session();
-                                cx.notify();
-                            })),
-                        )
-                        .child(
-                            icon_button(
-                                "btn-mute",
-                                if vol_pct == 0 {
-                                    Icon::SpeakerMuted
-                                } else {
-                                    Icon::Speaker
-                                },
-                                if vol_pct == 0 { "Unmute" } else { "Mute" },
-                                false,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                let vol = this.state.toggle_mute();
-                                this.audio.set_volume(vol);
-                                cx.notify();
-                            })),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(color(Role::Muted))
-                                .child(format!("{vol_pct}%")),
-                        )
-                        .child(render_volume_slider(view, view.state.volume, cx)),
+                            media_island()
+                                .child(
+                                    icon_button(
+                                        "btn-shuffle",
+                                        Icon::Shuffle,
+                                        if view.state.shuffle {
+                                            "Shuffle on"
+                                        } else {
+                                            "Shuffle off"
+                                        },
+                                        view.state.shuffle,
+                                    )
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            this.state.shuffle = !this.state.shuffle;
+                                            this.state.save_session();
+                                            cx.notify();
+                                        },
+                                    )),
+                                )
+                                .child(
+                                    icon_button(
+                                        "btn-repeat",
+                                        if view.state.repeat == bd_player_core::RepeatMode::Track {
+                                            Icon::RepeatOne
+                                        } else {
+                                            Icon::Repeat
+                                        },
+                                        view.state.repeat.label(),
+                                        view.state.repeat != bd_player_core::RepeatMode::Off,
+                                    )
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            this.state.repeat = this.state.repeat.next();
+                                            this.state.save_session();
+                                            cx.notify();
+                                        },
+                                    )),
+                                )
+                                .child(
+                                    icon_button(
+                                        "btn-mute",
+                                        if vol_pct == 0 {
+                                            Icon::SpeakerMuted
+                                        } else {
+                                            Icon::Speaker
+                                        },
+                                        if vol_pct == 0 { "Unmute" } else { "Mute" },
+                                        false,
+                                    )
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            let vol = this.state.toggle_mute();
+                                            this.audio.set_volume(vol);
+                                            cx.notify();
+                                        },
+                                    )),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .text_color(color(Role::Muted))
+                                        .child(format!("{vol_pct}%")),
+                                )
+                                .child(render_volume_slider(view, view.state.volume, cx)),
+                        ),
                 ),
         )
         // Error banner if audio device or decode reported an error
@@ -448,7 +435,7 @@ fn render_volume_slider(
 
     div()
         .id("volume-slider-track")
-        .w(px(96.))
+        .w(px(80.))
         .h(px(18.))
         .cursor_pointer()
         .on_mouse_down(

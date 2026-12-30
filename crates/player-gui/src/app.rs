@@ -1,12 +1,13 @@
 //! Root GPUI view wiring titlebar, folder sidebar, multi-queue tracks, and audio polling.
 
 use crate::sidebar::render_sidebar;
-use crate::tracks::{render_search, render_tabs, render_tracks_pane};
+use crate::tracks::render_tracks_pane;
 use crate::transport::{clamped_seek, render_transport};
 use crate::{
     mpris::{Action, Handle as MprisHandle, Projection},
     scrollbar::ScrollbarState,
 };
+use bd_gui::motion::{CONTROL, MORPH, MotionValue};
 use bd_gui::{
     ButtonVariant, Icon, Role, TextField, button_variant, color, drag_spacer, icon_button,
     keyboard_group, titlebar_shell,
@@ -24,7 +25,7 @@ use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Root GPUI entity for `bd-player`.
 pub struct PlayerView {
@@ -56,6 +57,13 @@ pub struct PlayerView {
     pub vol_bounds: Rc<Cell<Bounds<Pixels>>>,
     /// True while the user is dragging the volume slider thumb.
     pub dragging_vol: Rc<Cell<bool>>,
+    pub(crate) search_visible: bool,
+    pub(crate) sidebar_visible: bool,
+    pub(crate) hovered_track: Option<usize>,
+    search_extent: MotionValue,
+    sidebar_extent: MotionValue,
+    last_notice: String,
+    notice_until: Option<Instant>,
     art_loaded_for: Option<PathBuf>,
     last_window_title: String,
     last_finished_seq: u64,
@@ -123,6 +131,13 @@ impl PlayerView {
             dragging_seek: Rc::new(Cell::new(false)),
             vol_bounds: Rc::new(Cell::new(Bounds::default())),
             dragging_vol: Rc::new(Cell::new(false)),
+            search_visible: false,
+            sidebar_visible: true,
+            hovered_track: None,
+            search_extent: MotionValue::new(0., Instant::now()),
+            sidebar_extent: MotionValue::new(252., Instant::now()),
+            last_notice: String::new(),
+            notice_until: None,
             art_loaded_for: None,
             last_window_title: "bd-player".to_string(),
             last_finished_seq: 0,
@@ -152,6 +167,18 @@ impl PlayerView {
     }
 
     fn poll_audio(&mut self, cx: &mut Context<Self>) {
+        if self.last_notice != self.state.status_message {
+            self.last_notice = self.state.status_message.clone();
+            self.notice_until = Some(Instant::now() + Duration::from_secs(4));
+            cx.notify();
+        }
+        if self
+            .notice_until
+            .is_some_and(|until| Instant::now() >= until)
+        {
+            self.notice_until = None;
+            cx.notify();
+        }
         let snap = self.audio.snapshot();
         let finished = snap.finished_seq > self.last_finished_seq;
         let belongs_to_transport = snap.finished_request(self.last_finished_seq, self.request_id);
@@ -534,6 +561,18 @@ impl PlayerView {
         cx.notify();
     }
 
+    pub(crate) fn toggle_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search_visible = !self.search_visible;
+        if self.search_visible {
+            let sf = self.search_field.read(cx).focus_handle(cx);
+            window.focus(&sf, cx);
+        } else {
+            self.clear_search(cx);
+            window.focus(&self.focus, cx);
+        }
+        cx.notify();
+    }
+
     fn handle_key_down(
         &mut self,
         event: &KeyDownEvent,
@@ -548,6 +587,12 @@ impl PlayerView {
         let key = event.keystroke.key.as_str();
         if key == "escape" && self.more_open {
             self.dismiss_more(window, cx);
+            window.prevent_default();
+            cx.stop_propagation();
+            return;
+        }
+        if key == "escape" && self.search_visible && !rename_focused {
+            self.toggle_search(window, cx);
             window.prevent_default();
             cx.stop_propagation();
             return;
@@ -578,11 +623,10 @@ impl PlayerView {
                 }
                 "enter" => {
                     // Play first fuzzy match immediately on Enter!
-                    let first = self
-                        .state
-                        .filtered_track_indices()
-                        .and_then(|v| v.first().copied())
-                        .or_else(|| (self.state.active_view_len() > 0).then_some(0));
+                    let first = match self.state.filtered_track_indices() {
+                        Some(indices) => indices.first().copied(),
+                        None => (self.state.active_view_len() > 0).then_some(0),
+                    };
                     if let Some(idx) = first {
                         self.play_visible_track(idx, cx);
                     }
@@ -594,8 +638,12 @@ impl PlayerView {
         }
 
         if key == "/" || (key == "f" && event.keystroke.modifiers.control) {
-            let sf = self.search_field.read(cx).focus_handle(cx);
-            window.focus(&sf, cx);
+            if !self.search_visible {
+                self.toggle_search(window, cx);
+            } else {
+                let sf = self.search_field.read(cx).focus_handle(cx);
+                window.focus(&sf, cx);
+            }
             return;
         }
 
@@ -651,12 +699,13 @@ impl PlayerView {
             }
             "enter" => {
                 if let Some(vis) = self.state.selected_track_vis {
-                    let track_idx = self
-                        .state
-                        .filtered_track_indices()
-                        .and_then(|v| v.get(vis).copied())
-                        .unwrap_or(vis);
-                    self.play_visible_track(track_idx, cx);
+                    let track_idx = match self.state.filtered_track_indices() {
+                        Some(indices) => indices.get(vis).copied(),
+                        None => (vis < self.state.active_view_len()).then_some(vis),
+                    };
+                    if let Some(idx) = track_idx {
+                        self.play_visible_track(idx, cx);
+                    }
                 }
             }
             "space" => self.toggle_play_pause(cx),
@@ -682,15 +731,6 @@ impl PlayerView {
 
     fn render_titlebar(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
         let client = matches!(window.window_decorations(), Decorations::Client { .. });
-        let compact = window.viewport_size().width < px(980.);
-        let tab_width = self
-            .state
-            .queues
-            .iter()
-            .map(|q| 40. + q.name.chars().count().min(20) as f32 * 7.5)
-            .sum::<f32>()
-            + 150.;
-        let room = (f32::from(window.viewport_size().width) - 500.).max(100.);
         titlebar_shell()
             .when(
                 client && !window.is_maximized() && !window.is_fullscreen(),
@@ -709,24 +749,32 @@ impl PlayerView {
                 )),
             )
             .child(
-                button_variant("btn-browse-dir", "Open folder", ButtonVariant::Ghost).on_click(
+                icon_button(
+                    "folder-panel",
+                    Icon::PanelLeft,
+                    "Folders",
+                    self.sidebar_visible,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.sidebar_visible = !this.sidebar_visible;
+                    cx.notify();
+                })),
+            )
+            .child(
+                icon_button("btn-browse-dir", Icon::Files, "Open folder", false).on_click(
                     cx.listener(|this, _, w, cx| {
                         this.dismiss_more(w, cx);
                         this.choose_folder(cx)
                     }),
                 ),
             )
-            .when(!compact, |d| {
-                d.child(
-                    div()
-                        .w(px(tab_width.min(room)))
-                        .child(render_tabs(self, cx)),
-                )
-            })
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(color(Role::Muted))
+                    .child("Player"),
+            )
             .child(drag_spacer(client).min_w(px(64.)))
-            .when(!compact, |d| {
-                d.child(div().w(px(190.)).child(render_search(self, cx)))
-            })
             .when(client, |d| {
                 d.child(bd_gui::header_window_buttons(
                     window,
@@ -801,6 +849,22 @@ impl PlayerView {
                 })),
             )
             .child(
+                button_variant("seek-back", "Back 10 seconds", ghost).on_click(cx.listener(
+                    |this, _, w, cx| {
+                        this.dismiss_more(w, cx);
+                        this.seek_relative(-10, cx);
+                    },
+                )),
+            )
+            .child(
+                button_variant("seek-forward", "Forward 10 seconds", ghost).on_click(cx.listener(
+                    |this, _, w, cx| {
+                        this.dismiss_more(w, cx);
+                        this.seek_relative(10, cx);
+                    },
+                )),
+            )
+            .child(
                 button_variant("now-playing-menu", "Go to playing track", ghost).on_click(
                     cx.listener(|this, _, w, cx| {
                         this.dismiss_more(w, cx);
@@ -828,7 +892,25 @@ impl gpui::Render for PlayerView {
             self.last_window_title = desired_title;
         }
 
-        let compact = window.viewport_size().width < px(980.);
+        let now = Instant::now();
+        let reduced = cx.reduce_motion();
+        let sidebar_target = if self.sidebar_visible { 252. } else { 0. };
+        let search_target = if self.search_visible { 205. } else { 0. };
+        self.sidebar_extent.retarget(
+            sidebar_target,
+            if reduced { Duration::ZERO } else { MORPH },
+            now,
+        );
+        self.search_extent.retarget(
+            search_target,
+            if reduced { Duration::ZERO } else { CONTROL },
+            now,
+        );
+        if self.sidebar_extent.moving(now) || self.search_extent.moving(now) {
+            window.request_animation_frame();
+        }
+        let sidebar_width = self.sidebar_extent.value(now).clamp(0., 252.);
+        let search_width = self.search_extent.value(now).clamp(0., 205.);
         keyboard_group(div().relative())
             .id("bd-player-root")
             .when(
@@ -852,19 +934,47 @@ impl gpui::Render for PlayerView {
                     .w_full()
                     .flex()
                     .overflow_hidden()
-                    .child(render_sidebar(self, &self.folder_scroll, cx))
-                    .child(render_tracks_pane(self, &self.track_scroll, compact, cx)),
+                    .when(sidebar_width > 0., |d| {
+                        d.child(
+                            div()
+                                .w(px(sidebar_width))
+                                .flex_none()
+                                .overflow_hidden()
+                                .child(render_sidebar(self, &self.folder_scroll, cx)),
+                        )
+                    })
+                    .child(render_tracks_pane(
+                        self,
+                        &self.track_scroll,
+                        search_width,
+                        cx,
+                    )),
             )
             // Transport bar
-            .child(render_transport(self, cx))
+            .child(render_transport(
+                self,
+                f32::from(window.viewport_size().width),
+                cx,
+            ))
             // Feedback appears only in response to an operation, without a permanent shortcut strip.
             .when(
-                !self.state.status_message.is_empty() || bd_gui::theme_sync_error(cx).is_some(),
+                (self.notice_until.is_some() && !self.state.status_message.is_empty())
+                    || bd_gui::theme_sync_error(cx).is_some()
+                    || self.state.status_message.starts_with("Scanning")
+                    || self.state.status_message.starts_with("No audio files"),
                 |d| {
                     d.child(
                         div()
+                            .absolute()
+                            .left(px(16.))
+                            .bottom(px(110.))
+                            .max_w(px(440.))
+                            .bg(color(Role::Panel))
+                            .rounded_lg()
+                            .border_1()
+                            .border_color(color(Role::Border))
                             .px_3()
-                            .py_1()
+                            .py_2()
                             .text_size(px(11.))
                             .text_color(color(Role::Muted))
                             .truncate()
@@ -886,7 +996,11 @@ impl gpui::Render for PlayerView {
                         .occlude()
                         .on_mouse_down(
                             MouseButton::Left,
-                            cx.listener(|this, _, w, cx| this.dismiss_more(w, cx)),
+                            cx.listener(|this, _, w, cx| {
+                                this.dismiss_more(w, cx);
+                                w.prevent_default();
+                                cx.stop_propagation();
+                            }),
                         ),
                 ))
                 .child(gpui::deferred(self.more(window, cx)).with_priority(1))

@@ -12,7 +12,7 @@ A native, offline Rust music player for the [Baby Dragon suite](https://github.c
 
 ![Folder browser and independent queue tabs in bd-player](assets/screenshots/main.png)
 
-*A native Wayland window showing the folder browser, independent queues and transport controls. All tracks shown are generated silent test files.*
+*A native Wayland window showing the folder browser, independent queues and transport controls. All tracks shown are generated silent tagged FLAC fixtures.*
 
 ## Highlights
 
@@ -56,8 +56,10 @@ The installer creates or updates a binary symlink in `~/.local/bin` and installs
 | ← / → | Seek backward / forward 5 seconds |
 | N / P | Next / previous track |
 | M | Mute / unmute |
-| / or Ctrl+F | Focus fuzzy folder and track search |
+| / or Ctrl+F | Reveal and focus artist/title search |
 | J / K or ↑ / ↓ | Navigate visible tracks |
+
+The top-left folder toggle collapses the folder browser; track actions appear on hover or selection. Search matches artist and title first; selecting a matching folder track plays the visible matches in order. Escape clears and closes the filter. Central transport, a separate Now Playing island and playback settings use the shared media controls.
 
 Select Theme in the hamburger menu to cycle through the shared Baby Dragon desktop themes. The same menu holds queue management and a shortcut to the playing track.
 

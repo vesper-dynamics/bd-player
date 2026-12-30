@@ -62,50 +62,66 @@ def input_click(x,y):
 state=wait(lambda: (s if (s:=snapshot()) and len(s.get("windows",[]))==1 else None),"music player mapped")
 assert state["windows"][0].get("geometry")
 time.sleep(1)
-first=capture("folder")
+first=capture("folder-initial")
 # Query only the synthetic nested compositor window in the private KWin.
 query=subprocess.Popen(["busctl","--address",os.environ["DBUS_SESSION_BUS_ADDRESS"],"call","org.kde.KWin","/KWin","org.kde.KWin","queryWindowInfo"],stdout=subprocess.PIPE)
 time.sleep(.3)
-input_click(720,450)
+input_click(720,835)
 info=query.communicate(timeout=3)[0].decode()
 assert '"caption" s "Baby Dragon nested compositor"' in info
 g={k:float(re.search(rf'"{k}" d (-?[0-9.]+)',info)[1]) for k in ("x","y","width","height")}
 assert g["width"]==state["output_width"]
 offset=(g["x"],g["y"]+g["height"]-state["output_height"])
 geom=state["windows"][0]["geometry"]
+command("motion",offset[0]+geom["x"]+geom["width"]//2,offset[1]+geom["y"]+300)
+first=capture("folder")
 # The docked hamburger is accessible without a second management bar.
-input_click(offset[0]+geom["x"]+geom["width"]-125,offset[1]+geom["y"]+21)
+input_click(offset[0]+geom["x"]+24,offset[1]+geom["y"]+21)
 opened=capture("folder-more")
 input_click(offset[0]+geom["x"]+geom["width"]//2,offset[1]+geom["y"]+300)
 dismissed=capture("folder-dismissed")
 with Image.open(first) as a, Image.open(opened) as b, Image.open(dismissed) as c:
     a,b,c=[x.convert("RGB") for x in (a,b,c)]
-    box=(geom["x"]+geom["width"]-330,geom["y"]+45,geom["x"]+geom["width"]-110,geom["y"]+100)
+    box=(geom["x"]+8,geom["y"]+45,geom["x"]+225,geom["y"]+100)
     assert ImageChops.difference(a.crop(box),b.crop(box)).getbbox(), "hamburger menu did not open"
     assert not ImageChops.difference(a.crop(box),c.crop(box)).getbbox(), "hamburger menu did not dismiss"
 
 # Select the first regular queue tab and inspect its contextual commands.
-input_click(offset[0]+geom["x"]+218,offset[1]+geom["y"]+21)
+input_click(offset[0]+geom["x"]+365,offset[1]+geom["y"]+62)
 queue=capture("queue")
-input_click(offset[0]+geom["x"]+geom["width"]-125,offset[1]+geom["y"]+21)
+input_click(offset[0]+geom["x"]+24,offset[1]+geom["y"]+21)
 queue_menu=capture("queue-more")
 with Image.open(first) as a, Image.open(queue) as b, Image.open(queue_menu) as c:
     a,b,c=[x.convert("RGB") for x in (a,b,c)]
     tracks=(300,60,850,230)
-    menu=(geom["x"]+geom["width"]-330,geom["y"]+45,geom["x"]+geom["width"]-110,geom["y"]+150)
+    menu=(geom["x"]+8,geom["y"]+45,geom["x"]+225,geom["y"]+150)
     assert ImageChops.difference(a.crop(tracks),b.crop(tracks)).getbbox(), "queue tab did not switch"
     assert ImageChops.difference(b.crop(menu),c.crop(menu)).getbbox(), "contextual queue menu did not open"
-input_click(offset[0]+geom["x"]+geom["width"]-215,offset[1]+geom["y"]+68)
+input_click(offset[0]+geom["x"]+100,offset[1]+geom["y"]+68)
 rename=capture("queue-rename")
 with Image.open(queue) as a, Image.open(rename) as b:
     a,b=[x.convert("RGB") for x in (a,b)]
-    assert ImageChops.difference(a.crop((280,42,680,90)),b.crop((280,42,680,90))).getbbox(), "inline queue rename did not open"
+    assert ImageChops.difference(a.crop((265,80,680,125)),b.crop((265,80,680,125))).getbbox(), "inline queue rename did not open"
 command("escape")
 cancelled=capture("queue-cancelled")
 with Image.open(queue) as a, Image.open(cancelled) as b:
     a,b=[x.convert("RGB") for x in (a,b)]
     # Focus moved from the selected tab to the root, so the first selected
     # row can have a different focus tint. Unselected track rows must be restored.
-    assert not ImageChops.difference(a.crop((280,76,680,136)),b.crop((280,76,680,136))).getbbox(), "Escape did not cancel queue rename"
+    assert not ImageChops.difference(a.crop((280,125,680,175)),b.crop((280,125,680,175))).getbbox(), "Escape did not cancel queue rename"
 assert json.loads((Path(os.environ["WORK"])/"config/bd-player/session.json").read_text())["queues"][0]["name"] == "Favorites"
-print("PASS native music player, folder/queue tabs, anchored menus and cancelled queue rename")
+# Search and folders are contextual; both return the same library layout.
+input_click(offset[0]+geom["x"]+geom["width"]-25,offset[1]+geom["y"]+62)
+time.sleep(.35)
+search=capture("search-revealed")
+command("escape")
+time.sleep(.35)
+search_closed=capture("search-closed")
+with Image.open(search) as a, Image.open(search_closed) as b:
+    assert ImageChops.difference(a.convert("RGB").crop((geom["x"]+geom["width"]-250,geom["y"]+42,geom["x"]+geom["width"]-5,geom["y"]+82)),b.convert("RGB").crop((geom["x"]+geom["width"]-250,geom["y"]+42,geom["x"]+geom["width"]-5,geom["y"]+82))).getbbox(), "search did not reveal"
+input_click(offset[0]+geom["x"]+60,offset[1]+geom["y"]+21)
+time.sleep(.45)
+collapsed=capture("folders-collapsed")
+with Image.open(search_closed) as a, Image.open(collapsed) as b:
+    assert ImageChops.difference(a.convert("RGB").crop((10,50,240,260)),b.convert("RGB").crop((10,50,240,260))).getbbox(), "folders did not collapse"
+print("PASS native music player, folder/queue tabs, anchored menus, cancelled queue rename, contextual search and folder toggle")

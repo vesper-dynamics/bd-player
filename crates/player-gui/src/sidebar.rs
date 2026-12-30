@@ -2,10 +2,9 @@
 
 use crate::app::PlayerView;
 use crate::scrollbar::render_scrollbar;
-use bd_gui::{ButtonVariant, Role, button_variant, color};
+use bd_gui::{Icon, Role, color, icon_button, icon_view};
 use gpui::{
-    Context, Div, ObjectFit, SharedString, UniformListScrollHandle, div, img, prelude::*, px,
-    uniform_list,
+    Context, Div, SharedString, UniformListScrollHandle, div, prelude::*, px, uniform_list,
 };
 
 /// Render the left folder browser pane.
@@ -14,7 +13,11 @@ pub fn render_sidebar(
     scroll: &UniformListScrollHandle,
     cx: &mut Context<PlayerView>,
 ) -> Div {
-    let current = view_ref.state.current_folder.display().to_string();
+    let current_path = view_ref.state.current_folder.display().to_string();
+    let current = view_ref.state.current_folder.file_name().map_or_else(
+        || current_path.clone(),
+        |name| name.to_string_lossy().into_owned(),
+    );
     let filtered = view_ref.state.filtered_folder_indices();
     let folder_count = filtered
         .as_ref()
@@ -22,7 +25,7 @@ pub fn render_sidebar(
     let view = cx.entity().clone();
 
     div()
-        .w(px(280.))
+        .w(px(252.))
         .flex_none()
         .h_full()
         .flex()
@@ -37,14 +40,14 @@ pub fn render_sidebar(
                 .px_2()
                 .py_1()
                 .child(
-                    button_variant("btn-up", "↑", ButtonVariant::Ghost)
-                        .aria_label("Up one folder")
-                        .on_click(cx.listener(|this, _, _, cx| {
+                    icon_button("btn-up", Icon::ArrowUp, "Up one folder", false).on_click(
+                        cx.listener(|this, _, _, cx| {
                             this.state.open_parent();
                             this.state.view_mode = bd_player_core::ViewMode::Folder;
                             this.state.save_session();
                             cx.notify();
-                        })),
+                        }),
+                    ),
                 )
                 .child(
                     div()
@@ -53,6 +56,8 @@ pub fn render_sidebar(
                         .truncate()
                         .text_size(px(12.))
                         .text_color(color(Role::Muted))
+                        .id("folder-location")
+                        .aria_label(current_path)
                         .child(SharedString::from(current)),
                 ),
         )
@@ -62,12 +67,17 @@ pub fn render_sidebar(
                 .px_2()
                 .py_1()
                 .child(
-                    button_variant("btn-play-folder", "▶ Play folder", ButtonVariant::Ghost)
+                    icon_button("btn-play-folder", Icon::Play, "Play folder", false)
                         .on_click(cx.listener(|this, _, _, cx| this.play_current_folder(cx))),
                 )
                 .child(
-                    button_variant("btn-enqueue-folder", "+ Queue", ButtonVariant::Ghost)
-                        .on_click(cx.listener(|this, _, _, cx| this.enqueue_current_folder(cx))),
+                    icon_button(
+                        "btn-enqueue-folder",
+                        Icon::Plus,
+                        "Add folder to queue",
+                        false,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.enqueue_current_folder(cx))),
                 ),
         )
         // Virtualized subfolder list + quick jump scrollbar
@@ -112,7 +122,7 @@ pub fn render_sidebar(
                                                 cx.notify();
                                             });
                                         })
-                                        .child(div().text_color(color(Role::Accent)).child("▸"))
+                                        .child(icon_view(Icon::Files, 18., Role::Muted))
                                         .child(
                                             div()
                                                 .flex_1()
@@ -134,30 +144,4 @@ pub fn render_sidebar(
                     cx,
                 )),
         )
-        // Square album art preview card at the bottom of the sidebar when artwork is loaded
-        .when_some(view_ref.current_art.clone(), |d, art| {
-            d.child(
-                div()
-                    .id("sidebar-art-preview")
-                    .flex_none()
-                    .p_3()
-                    .border_t_1()
-                    .border_color(color(Role::Border).opacity(0.45))
-                    .bg(color(Role::Raised))
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.jump_to_playing(cx);
-                    }))
-                    .child(
-                        div()
-                            .w(px(254.))
-                            .h(px(254.))
-                            .rounded_md()
-                            .overflow_hidden()
-                            .border_1()
-                            .border_color(color(Role::Border).opacity(0.45))
-                            .child(img(art).w_full().h_full().object_fit(ObjectFit::Cover)),
-                    ),
-            )
-        })
 }

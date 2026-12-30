@@ -2,7 +2,7 @@
 
 use crate::app::PlayerView;
 use crate::scrollbar::render_scrollbar;
-use bd_gui::{ButtonVariant, Icon, Role, button_variant, color, icon_button, pill, row};
+use bd_gui::{ButtonVariant, Icon, Role, button_variant, color, icon_button, icon_view, pill, row};
 use bd_player_core::ViewMode;
 use gpui::{
     Context, Div, FontWeight, SharedString, UniformListScrollHandle, div, prelude::*, px,
@@ -107,7 +107,7 @@ pub fn render_search(view_ref: &PlayerView, cx: &mut Context<PlayerView>) -> Div
 pub fn render_tracks_pane(
     view_ref: &PlayerView,
     scroll: &UniformListScrollHandle,
-    compact: bool,
+    search_width: f32,
     cx: &mut Context<PlayerView>,
 ) -> Div {
     let view_mode = view_ref.state.view_mode;
@@ -124,21 +124,36 @@ pub fn render_tracks_pane(
         .flex()
         .flex_col()
         .bg(bd_gui::canvas_bg())
-        .when(compact, |d| {
-            d.child(
-                row()
-                    .px_2()
-                    .py_1()
-                    .gap_1()
-                    .child(
+        .child(
+            row()
+                .px_2()
+                .py_1()
+                .gap_1()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .child(render_tabs(view_ref, cx)),
+                )
+                .when(search_width > 0., |d| {
+                    d.child(
                         div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .child(render_tabs(view_ref, cx)),
+                            .w(px(search_width))
+                            .flex_none()
+                            .overflow_hidden()
+                            .child(render_search(view_ref, cx)),
                     )
-                    .child(div().w(px(155.)).child(render_search(view_ref, cx))),
-            )
-        })
+                })
+                .child(
+                    icon_button(
+                        "search-toggle",
+                        Icon::Search,
+                        "Filter tracks (Ctrl+F)",
+                        view_ref.search_visible,
+                    )
+                    .on_click(cx.listener(|this, _, w, cx| this.toggle_search(w, cx))),
+                ),
+        )
         .when(
             view_mode == ViewMode::Queue && view_ref.renaming_queue,
             |d| {
@@ -200,10 +215,12 @@ pub fn render_tracks_pane(
                                                 && entity.state.playback_queue().current_index
                                                     == Some(track_idx)));
                                     let is_selected = selected_vis == Some(vis_idx);
+                                    let show_actions =
+                                        is_selected || entity.hovered_track == Some(vis_idx);
+                                    let view_hover = view.clone();
                                     let title = track.title.clone();
                                     let artist = track.artist.clone();
                                     let folder = track.folder_name.clone();
-                                    let fmt = track.format.clone();
                                     let track_clone = track.clone();
                                     let track_next = track.clone();
                                     let queue_len = source.len();
@@ -237,6 +254,19 @@ pub fn render_tracks_pane(
                                             color(Role::Body)
                                         })
                                         .hover(|d| d.bg(color(Role::Hover)))
+                                        .on_hover(move |hovered, _, cx| {
+                                            view_hover.update(cx, |this, cx| {
+                                                if *hovered {
+                                                    if this.hovered_track != Some(vis_idx) {
+                                                        this.hovered_track = Some(vis_idx);
+                                                        cx.notify();
+                                                    }
+                                                } else if this.hovered_track == Some(vis_idx) {
+                                                    this.hovered_track = None;
+                                                    cx.notify();
+                                                }
+                                            });
+                                        })
                                         .on_click(move |_, _, cx| {
                                             view_play.update(cx, |this, cx| {
                                                 this.play_visible_track(track_idx, cx);
@@ -300,17 +330,8 @@ pub fn render_tracks_pane(
                                                     .child(SharedString::from(folder)),
                                             )
                                         })
-                                        // Format badge
-                                        .child(
-                                            div()
-                                                .w(px(44.))
-                                                .flex_none()
-                                                .text_size(px(10.5))
-                                                .text_color(color(Role::Muted))
-                                                .child(SharedString::from(fmt)),
-                                        )
                                         // Row actions: Folder -> Next / +Q; Queue -> ↑ / ↓ / ×
-                                        .when(mode == ViewMode::Folder, |row| {
+                                        .when(show_actions && mode == ViewMode::Folder, |row| {
                                             row.child(
                                                 div()
                                                     .id(("track-next", vis_idx))
@@ -332,10 +353,21 @@ pub fn render_tracks_pane(
                                                             cx.notify();
                                                         });
                                                     })
-                                                    .child("Next"),
+                                                    .role(gpui::Role::Button)
+                                                    .aria_label("Play next")
+                                                    .tab_index(0)
+                                                    .focus_visible(|d| {
+                                                        d.border_1()
+                                                            .border_color(color(Role::Accent))
+                                                    })
+                                                    .child(icon_view(
+                                                        Icon::SkipNext,
+                                                        16.,
+                                                        Role::Muted,
+                                                    )),
                                             )
                                         })
-                                        .when(mode == ViewMode::Queue, |row| {
+                                        .when(show_actions && mode == ViewMode::Queue, |row| {
                                             row.child(
                                                 div()
                                                     .id(("track-up", vis_idx))
@@ -363,6 +395,13 @@ pub fn render_tracks_pane(
                                                                 cx.notify();
                                                             });
                                                         })
+                                                    })
+                                                    .aria_label("Move track up")
+                                                    .role(gpui::Role::Button)
+                                                    .tab_index(0)
+                                                    .focus_visible(|d| {
+                                                        d.border_1()
+                                                            .border_color(color(Role::Accent))
                                                     })
                                                     .child("↑"),
                                             )
@@ -393,45 +432,74 @@ pub fn render_tracks_pane(
                                                             });
                                                         })
                                                     })
+                                                    .aria_label("Move track down")
+                                                    .role(gpui::Role::Button)
+                                                    .tab_index(0)
+                                                    .focus_visible(|d| {
+                                                        d.border_1()
+                                                            .border_color(color(Role::Accent))
+                                                    })
                                                     .child("↓"),
                                             )
                                         })
-                                        .child(
-                                            div()
-                                                .id(("track-act", vis_idx))
-                                                .px_2()
-                                                .py(px(2.))
-                                                .rounded_lg()
-                                                .text_size(px(11.))
-                                                .text_color(color(Role::Muted))
-                                                .hover(|h| {
-                                                    h.bg(color(Role::Raised))
-                                                        .text_color(color(Role::Body))
-                                                })
-                                                .on_click(move |_, _, cx| {
-                                                    cx.stop_propagation();
-                                                    let t = track_clone.clone();
-                                                    view_act.update(cx, |this, cx| {
-                                                        if mode == ViewMode::Folder {
-                                                            this.state.enqueue_track(t);
-                                                        } else {
-                                                            if this
-                                                                .state
-                                                                .remove_from_queue(track_idx)
-                                                            {
-                                                                this.stop_audio();
+                                        .when(show_actions, |row| {
+                                            row.child(
+                                                div()
+                                                    .id(("track-act", vis_idx))
+                                                    .px_2()
+                                                    .py(px(2.))
+                                                    .rounded_lg()
+                                                    .text_size(px(11.))
+                                                    .text_color(color(Role::Muted))
+                                                    .hover(|h| {
+                                                        h.bg(color(Role::Raised))
+                                                            .text_color(color(Role::Body))
+                                                    })
+                                                    .on_click(move |_, _, cx| {
+                                                        cx.stop_propagation();
+                                                        let t = track_clone.clone();
+                                                        view_act.update(cx, |this, cx| {
+                                                            if mode == ViewMode::Folder {
+                                                                this.state.enqueue_track(t);
+                                                            } else {
+                                                                if this
+                                                                    .state
+                                                                    .remove_from_queue(track_idx)
+                                                                {
+                                                                    this.stop_audio();
+                                                                }
                                                             }
-                                                        }
-                                                        this.state.save_session();
-                                                        cx.notify();
-                                                    });
-                                                })
-                                                .child(if mode == ViewMode::Folder {
-                                                    "+Q"
-                                                } else {
-                                                    "×"
-                                                }),
-                                        )
+                                                            this.state.save_session();
+                                                            cx.notify();
+                                                        });
+                                                    })
+                                                    .role(gpui::Role::Button)
+                                                    .aria_label(if mode == ViewMode::Folder {
+                                                        "Add to queue"
+                                                    } else {
+                                                        "Remove from queue"
+                                                    })
+                                                    .tab_index(0)
+                                                    .focus_visible(|d| {
+                                                        d.border_1()
+                                                            .border_color(color(Role::Accent))
+                                                    })
+                                                    .child(icon_view(
+                                                        if mode == ViewMode::Folder {
+                                                            Icon::Plus
+                                                        } else {
+                                                            Icon::Close
+                                                        },
+                                                        16.,
+                                                        Role::Muted,
+                                                    )),
+                                            )
+                                        })
+                                        .when(!show_actions, |d| {
+                                            d.child(div().flex_none().w(px(
+                                                if mode == ViewMode::Folder { 68. } else { 76. },
+                                            )))
+                                        })
                                 })
                                 .collect()
                         })

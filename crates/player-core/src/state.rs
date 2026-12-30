@@ -236,18 +236,33 @@ impl PlayerState {
         Some(target)
     }
 
-    /// Replace the active queue with the current folder's tracks and start at `track_idx`.
+    /// Replace the active queue with the visible folder tracks and start at source index `track_idx`.
+    /// A search plays its matching tracks in their displayed order, not unrelated songs.
     pub fn play_folder_track(&mut self, track_idx: usize) -> Option<PathBuf> {
         if track_idx >= self.folder_tracks.len() {
             return None;
         }
-        let tracks = self.folder_tracks.clone();
-        let path = tracks[track_idx].path.clone();
+        let (tracks, start) = if self.view_mode == ViewMode::Folder {
+            if let Some(hits) = self.filtered_track_indices() {
+                let start = hits.iter().position(|&idx| idx == track_idx)?;
+                (
+                    hits.into_iter()
+                        .map(|idx| self.folder_tracks[idx].clone())
+                        .collect::<Vec<_>>(),
+                    start,
+                )
+            } else {
+                (self.folder_tracks.clone(), track_idx)
+            }
+        } else {
+            (self.folder_tracks.clone(), track_idx)
+        };
+        let path = tracks[start].path.clone();
         let q = self.queue_mut();
         q.tracks = tracks;
-        q.current_index = Some(track_idx);
+        q.current_index = Some(start);
         self.playback_queue = Some(self.active_queue);
-        self.status_message = format!("Playing {}", self.queue().tracks[track_idx].title);
+        self.status_message = format!("Playing {}", self.queue().tracks[start].title);
         Some(path)
     }
 
@@ -757,17 +772,42 @@ mod tests {
         )
         .unwrap();
         std::fs::write(album_dir.join("03 - Untagged Sunset.mp3"), b"raw bytes").unwrap();
+        std::fs::write(
+            album_dir.join("04_track.mp3"),
+            make_id3("Boards of Canada", "Dayvan Cowboy"),
+        )
+        .unwrap();
 
         let mut state = PlayerState::from_session(Some(album_dir), None);
         // Searching by artist matches only the tagged artist
         state.set_search("boards".to_string());
         let hits = state.filtered_track_indices().unwrap();
-        assert_eq!(hits.len(), 1);
-        assert_eq!(state.folder_tracks[hits[0]].title, "Roygbiv");
+        assert_eq!(hits.len(), 2);
+        let chosen = hits
+            .iter()
+            .copied()
+            .find(|&idx| state.folder_tracks[idx].title == "Roygbiv")
+            .unwrap();
+        let path = state.folder_tracks[chosen].path.clone();
+        assert_eq!(state.play_folder_track(chosen), Some(path));
+        assert_eq!(state.playback_queue().tracks.len(), 2);
+        assert!(
+            state
+                .playback_queue()
+                .tracks
+                .iter()
+                .all(|t| t.artist.as_deref() == Some("Boards of Canada"))
+        );
+        assert_eq!(
+            state.playback_queue().current_track().unwrap().title,
+            "Roygbiv"
+        );
 
         // Searching by parent folder name does not pollute artist/title results
         state.set_search("random_parent".to_string());
         assert!(state.filtered_track_indices().unwrap().is_empty());
+        assert!(state.play_folder_track(0).is_none());
+        assert_eq!(state.playback_queue().tracks.len(), 2);
 
         // Untagged file falls back cleanly to its filename stem
         state.set_search("sunset".to_string());
