@@ -1,9 +1,12 @@
 # Working on bd-player
 
-`bd-player` is an offline, folder-first Rust & GPUI music player for Baby Dragon.
+Play local music, folder first and offline.
 
-## Start with one behavior
+Follow the [shared rules](../baby-dragon/AGENTS.md). [HANDOFF.md](HANDOFF.md) says what is true now.
 
-1. Keep all folder scanning, multi-queue state, session persistence, and audio playback in `crates/player-core` with zero GUI dependencies.
-2. Keep every source file small and focused.
-3. Run `./scripts/check` before committing. Never weaken `#![forbid(unsafe_code)]` or `#![deny(missing_docs)]`.
+**Start in** [crates/player-core](crates/player-core/src/lib.rs), then [crates/player-gui](crates/player-gui/src/lib.rs).
+
+**Rules here**
+
+- Folder scanning, queues, session saving and playback stay in `player-core` with no GUI dependencies.
+- Never weaken `#![forbid(unsafe_code)]` or `#![deny(missing_docs)]`.
