@@ -9,4 +9,3 @@ Follow the [shared rules](../baby-dragon/AGENTS.md). [HANDOFF.md](HANDOFF.md) sa
 **Rules here**
 
 - Folder scanning, queues, session saving and playback stay in `player-core` with no GUI dependencies.
-- Never weaken `#![forbid(unsafe_code)]` or `#![deny(missing_docs)]`.
