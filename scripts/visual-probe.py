@@ -75,53 +75,53 @@ offset=(g["x"],g["y"]+g["height"]-state["output_height"])
 geom=state["windows"][0]["geometry"]
 command("motion",offset[0]+geom["x"]+geom["width"]//2,offset[1]+geom["y"]+300)
 first=capture("folder")
-# The docked hamburger is accessible without a second management bar.
+# The inline header menu opens File/Queue/Playback without a second bar.
 input_click(offset[0]+geom["x"]+24,offset[1]+geom["y"]+21)
+input_click(offset[0]+geom["x"]+62,offset[1]+geom["y"]+21)
 opened=capture("folder-more")
 input_click(offset[0]+geom["x"]+geom["width"]//2,offset[1]+geom["y"]+300)
 dismissed=capture("folder-dismissed")
 with Image.open(first) as a, Image.open(opened) as b, Image.open(dismissed) as c:
     a,b,c=[x.convert("RGB") for x in (a,b,c)]
-    box=(geom["x"]+8,geom["y"]+45,geom["x"]+225,geom["y"]+100)
-    assert ImageChops.difference(a.crop(box),b.crop(box)).getbbox(), "hamburger menu did not open"
-    assert not ImageChops.difference(a.crop(box),c.crop(box)).getbbox(), "hamburger menu did not dismiss"
+    box=(geom["x"]+40,geom["y"]+45,geom["x"]+260,geom["y"]+115)
+    assert ImageChops.difference(a.crop(box),b.crop(box)).getbbox(), "inline header menu did not open"
+    assert not ImageChops.difference(a.crop(box),c.crop(box)).getbbox(), "inline header menu did not dismiss"
 
-# Select the first regular queue tab and inspect its contextual commands.
-input_click(offset[0]+geom["x"]+365,offset[1]+geom["y"]+62)
+# Select the first regular queue tab in the unified header and inspect Queue actions.
+input_click(offset[0]+geom["x"]+190,offset[1]+geom["y"]+21)
 queue=capture("queue")
 input_click(offset[0]+geom["x"]+24,offset[1]+geom["y"]+21)
+input_click(offset[0]+geom["x"]+112,offset[1]+geom["y"]+21)
 queue_menu=capture("queue-more")
 with Image.open(first) as a, Image.open(queue) as b, Image.open(queue_menu) as c:
     a,b,c=[x.convert("RGB") for x in (a,b,c)]
-    tracks=(300,60,850,230)
-    menu=(geom["x"]+8,geom["y"]+45,geom["x"]+225,geom["y"]+150)
+    tracks=(300,50,850,230)
+    menu=(geom["x"]+85,geom["y"]+45,geom["x"]+310,geom["y"]+180)
     assert ImageChops.difference(a.crop(tracks),b.crop(tracks)).getbbox(), "queue tab did not switch"
-    assert ImageChops.difference(b.crop(menu),c.crop(menu)).getbbox(), "contextual queue menu did not open"
-input_click(offset[0]+geom["x"]+100,offset[1]+geom["y"]+68)
+    assert ImageChops.difference(b.crop(menu),c.crop(menu)).getbbox(), "contextual Queue menu did not open"
+input_click(offset[0]+geom["x"]+150,offset[1]+geom["y"]+96)
 rename=capture("queue-rename")
 with Image.open(queue) as a, Image.open(rename) as b:
     a,b=[x.convert("RGB") for x in (a,b)]
-    assert ImageChops.difference(a.crop((265,80,680,125)),b.crop((265,80,680,125))).getbbox(), "inline queue rename did not open"
+    assert ImageChops.difference(a.crop((265,45,680,95)),b.crop((265,45,680,95))).getbbox(), "inline queue rename did not open"
 command("escape")
 cancelled=capture("queue-cancelled")
 with Image.open(queue) as a, Image.open(cancelled) as b:
     a,b=[x.convert("RGB") for x in (a,b)]
-    # Focus moved from the selected tab to the root, so the first selected
-    # row can have a different focus tint. Unselected track rows must be restored.
-    assert not ImageChops.difference(a.crop((280,125,680,175)),b.crop((280,125,680,175))).getbbox(), "Escape did not cancel queue rename"
+    assert not ImageChops.difference(a.crop((280,100,680,160)),b.crop((280,100,680,160))).getbbox(), "Escape did not cancel queue rename"
 assert json.loads((Path(os.environ["WORK"])/"config/bd-player/session.json").read_text())["queues"][0]["name"] == "Favorites"
-# Search and folders are contextual; both return the same library layout.
-input_click(offset[0]+geom["x"]+geom["width"]-25,offset[1]+geom["y"]+62)
+# Search and folders are contextual in the unified header; both return the same library layout.
+input_click(offset[0]+geom["x"]+geom["width"]-132,offset[1]+geom["y"]+21)
 time.sleep(.35)
 search=capture("search-revealed")
 command("escape")
 time.sleep(.35)
 search_closed=capture("search-closed")
 with Image.open(search) as a, Image.open(search_closed) as b:
-    assert ImageChops.difference(a.convert("RGB").crop((geom["x"]+geom["width"]-250,geom["y"]+42,geom["x"]+geom["width"]-5,geom["y"]+82)),b.convert("RGB").crop((geom["x"]+geom["width"]-250,geom["y"]+42,geom["x"]+geom["width"]-5,geom["y"]+82))).getbbox(), "search did not reveal"
-input_click(offset[0]+geom["x"]+60,offset[1]+geom["y"]+21)
+    assert ImageChops.difference(a.convert("RGB").crop((geom["x"]+geom["width"]-360,geom["y"]+4,geom["x"]+geom["width"]-110,geom["y"]+40)),b.convert("RGB").crop((geom["x"]+geom["width"]-360,geom["y"]+4,geom["x"]+geom["width"]-110,geom["y"]+40))).getbbox(), "search did not reveal"
+input_click(offset[0]+geom["x"]+64,offset[1]+geom["y"]+21)
 time.sleep(.45)
 collapsed=capture("folders-collapsed")
 with Image.open(search_closed) as a, Image.open(collapsed) as b:
     assert ImageChops.difference(a.convert("RGB").crop((10,50,240,260)),b.convert("RGB").crop((10,50,240,260))).getbbox(), "folders did not collapse"
-print("PASS native music player, folder/queue tabs, anchored menus, cancelled queue rename, contextual search and folder toggle")
+print("PASS native music player, unified header, inline menus, cancelled queue rename, contextual search and folder toggle")

@@ -48,16 +48,21 @@ pub fn render_transport(view: &PlayerView, width: f32, cx: &mut Context<PlayerVi
                 .unwrap_or_else(|| track.folder_name.clone()),
         )
     } else {
-        ("Nothing playing".into(), "Choose a track".into())
+        (String::new(), String::new())
     };
 
-    let pos_text = format_time(snap.position);
+    let has_playback = snap.duration.is_some() || snap.is_playing || snap.is_paused;
+    let pos_text = if has_playback {
+        format_time(snap.position)
+    } else {
+        String::new()
+    };
     let dur_text = match snap.duration {
         Some(total) => {
             let rem = total.saturating_sub(snap.position);
             format!("-{} / {}", format_time(rem), format_time(total))
         }
-        None => "--:--".to_string(),
+        None => String::new(),
     };
 
     let progress = snap
@@ -228,6 +233,18 @@ pub fn render_transport(view: &PlayerView, width: f32, cx: &mut Context<PlayerVi
                         .when(wide, |d| d.flex_1())
                         .child(
                             media_island()
+                                .id("volume-controls-island")
+                                .on_scroll(cx.listener(|this, event: &gpui::ScrollEvent, _, cx| {
+                                    let dy = match event.delta {
+                                        gpui::ScrollDelta::Pixels(p) => f32::from(p.y) / 12.,
+                                        gpui::ScrollDelta::Lines(l) => l.y,
+                                    };
+                                    if dy.abs() > 0.01 {
+                                        let step = dy.clamp(-3., 3.) * 0.05;
+                                        this.adjust_volume(step, cx);
+                                        cx.stop_propagation();
+                                    }
+                                }))
                                 .child(
                                     icon_button(
                                         "btn-shuffle",

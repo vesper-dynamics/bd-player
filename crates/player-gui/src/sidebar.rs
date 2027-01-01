@@ -33,7 +33,7 @@ pub fn render_sidebar(
         .bg(color(Role::Panel))
         .border_r_1()
         .border_color(color(Role::Border).opacity(0.45))
-        // One location row and two ordinary folder actions.
+        // One compact location row with contextual folder actions.
         .child(
             bd_gui::row()
                 .gap_1()
@@ -59,13 +59,7 @@ pub fn render_sidebar(
                         .id("folder-location")
                         .aria_label(current_path)
                         .child(SharedString::from(current)),
-                ),
-        )
-        .child(
-            bd_gui::row()
-                .gap_1()
-                .px_2()
-                .py_1()
+                )
                 .child(
                     icon_button("btn-play-folder", Icon::Play, "Play folder", false)
                         .on_click(cx.listener(|this, _, _, cx| this.play_current_folder(cx))),

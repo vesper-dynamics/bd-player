@@ -1,7 +1,7 @@
 //! Root GPUI view wiring titlebar, folder sidebar, multi-queue tracks, and audio polling.
 
 use crate::sidebar::render_sidebar;
-use crate::tracks::render_tracks_pane;
+use crate::tracks::{render_search, render_tabs, render_tracks_pane};
 use crate::transport::{clamped_seek, render_transport};
 use crate::{
     mpris::{Action, Handle as MprisHandle, Projection},
@@ -9,8 +9,9 @@ use crate::{
 };
 use bd_gui::motion::{CONTROL, MORPH, MotionValue};
 use bd_gui::{
-    ButtonVariant, Icon, Role, TextField, button_variant, color, drag_spacer, icon_button,
-    keyboard_group, titlebar_shell,
+    ButtonVariant, HEADER_HEIGHT, HeaderMenuIntent, HeaderMenuState, Icon, Role, TextField,
+    button_variant, color, drag_spacer, header_menu_dropdown, header_menu_left, header_menu_region,
+    icon_button, keyboard_group, titlebar_shell,
 };
 use bd_player_core::{
     ArtFormat, AudioEngine, AudioSnapshot, PlayerState, ViewMode, list_tracks_recursive,
@@ -41,8 +42,8 @@ pub struct PlayerView {
     pub rename_field: Entity<TextField>,
     /// True while the inline queue rename editor is visible.
     pub renaming_queue: bool,
-    /// The anchored secondary-action menu is open.
-    pub(crate) more_open: bool,
+    /// Inline header menu state (`File`, `Queue`, `Playback`).
+    pub(crate) menu: HeaderMenuState,
     /// Cached album art for the currently playing track.
     pub current_art: Option<Arc<Image>>,
     /// Smooth scrollbar state for the left folder list.
@@ -123,7 +124,7 @@ impl PlayerView {
             search_field,
             rename_field,
             renaming_queue: false,
-            more_open: false,
+            menu: HeaderMenuState::default(),
             current_art: None,
             folder_scrollbar: ScrollbarState::new(),
             track_scrollbar: ScrollbarState::new(),
@@ -585,8 +586,8 @@ impl PlayerView {
             .focus_handle(cx)
             .is_focused(window);
         let key = event.keystroke.key.as_str();
-        if key == "escape" && self.more_open {
-            self.dismiss_more(window, cx);
+        if key == "escape" && self.menu.is_expanded() {
+            self.apply_menu(HeaderMenuIntent::Dismiss, window, cx);
             window.prevent_default();
             cx.stop_propagation();
             return;
@@ -598,6 +599,22 @@ impl PlayerView {
             return;
         }
         if window.default_prevented() {
+            return;
+        }
+
+        if event.keystroke.modifiers.control
+            && key == "o"
+            && !rename_focused
+            && !self
+                .search_field
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+        {
+            self.apply_menu(HeaderMenuIntent::Dismiss, window, cx);
+            self.choose_folder(cx);
+            window.prevent_default();
+            cx.stop_propagation();
             return;
         }
 
@@ -723,31 +740,46 @@ impl PlayerView {
         }
     }
 
-    fn dismiss_more(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.more_open = false;
-        window.focus(&self.focus, cx);
+    fn apply_menu(
+        &mut self,
+        intent: HeaderMenuIntent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let collapsed = self.menu.apply(intent);
+        if collapsed {
+            window.focus(&self.focus, cx);
+        }
         cx.notify();
     }
 
-    fn render_titlebar(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
+    fn render_titlebar(
+        &self,
+        window: &Window,
+        search_width: f32,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
         let client = matches!(window.window_decorations(), Decorations::Client { .. });
+        let slot_width = if self.menu.is_expanded() {
+            px(184.)
+        } else {
+            px(0.)
+        };
+        let menu_region = header_menu_region(
+            "player-menu",
+            slot_width,
+            &self.menu,
+            &["File", "Queue", "Playback"],
+            div(),
+            cx.listener(|this, intent: &HeaderMenuIntent, w, cx| this.apply_menu(*intent, w, cx)),
+        );
+
         titlebar_shell()
             .when(
                 client && !window.is_maximized() && !window.is_fullscreen(),
                 |d| d.rounded_t_xl(),
             )
-            .child(
-                icon_button("more", Icon::Menu, "Menu", self.more_open).on_click(cx.listener(
-                    |this, _, w, cx| {
-                        if this.more_open {
-                            this.dismiss_more(w, cx);
-                        } else {
-                            this.more_open = true;
-                            cx.notify();
-                        }
-                    },
-                )),
-            )
+            .child(menu_region)
             .child(
                 icon_button(
                     "folder-panel",
@@ -761,20 +793,30 @@ impl PlayerView {
                 })),
             )
             .child(
-                icon_button("btn-browse-dir", Icon::Files, "Open folder", false).on_click(
-                    cx.listener(|this, _, w, cx| {
-                        this.dismiss_more(w, cx);
-                        this.choose_folder(cx)
-                    }),
-                ),
-            )
-            .child(
                 div()
-                    .text_size(px(12.))
-                    .text_color(color(Role::Muted))
-                    .child("Player"),
+                    .min_w(px(0.))
+                    .max_w(px(520.))
+                    .child(render_tabs(self, cx)),
             )
-            .child(drag_spacer(client).min_w(px(64.)))
+            .child(drag_spacer(client).min_w(px(48.)))
+            .when(search_width > 0., |d| {
+                d.child(
+                    div()
+                        .w(px(search_width))
+                        .flex_none()
+                        .overflow_hidden()
+                        .child(render_search(self, cx)),
+                )
+            })
+            .child(
+                icon_button(
+                    "search-toggle",
+                    Icon::Search,
+                    "Filter tracks (Ctrl+F)",
+                    self.search_visible,
+                )
+                .on_click(cx.listener(|this, _, w, cx| this.toggle_search(w, cx))),
+            )
             .when(client, |d| {
                 d.child(bd_gui::header_window_buttons(
                     window,
@@ -786,92 +828,119 @@ impl PlayerView {
             })
     }
 
-    fn more(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn menu_dropdown(
+        &self,
+        group: usize,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let ghost = ButtonVariant::Ghost;
-        bd_gui::header_menu_dropdown()
-            .id("more-menu")
+        let left = match group {
+            0 => header_menu_left(1),
+            1 => header_menu_left(1) + px(48.),
+            _ => header_menu_left(1) + px(110.),
+        };
+        let mut dropdown = header_menu_dropdown()
+            .id("player-menu-dropdown")
             .absolute()
-            .left(px(8.))
-            .top(px(bd_gui::HEADER_HEIGHT + 2.))
-            .w(px(225.))
+            .left(left)
+            .top(px(HEADER_HEIGHT + 4.))
+            .w(px(210.))
             .max_h((window.viewport_size().height - px(92.)).max(px(100.)))
             .overflow_y_scroll()
-            .occlude()
-            .when(self.state.view_mode == ViewMode::Queue, |d| {
-                d.child(
-                    button_variant("btn-rename-queue", "Rename queue", ghost).on_click(
-                        cx.listener(|this, _, w, cx| {
-                            this.dismiss_more(w, cx);
-                            this.start_rename_queue(w, cx);
-                        }),
-                    ),
-                )
-                .when(!self.state.queue().tracks.is_empty(), |d| {
-                    d.child(
-                        button_variant("btn-clear-queue", "Clear queue", ghost).on_click(
+            .occlude();
+
+        match group {
+            0 => {
+                dropdown = dropdown.child(
+                    button_variant("btn-browse-dir", "Open folder…", ghost).on_click(cx.listener(
+                        |this, _, w, cx| {
+                            this.apply_menu(HeaderMenuIntent::Dismiss, w, cx);
+                            this.choose_folder(cx);
+                        },
+                    )),
+                );
+            }
+            1 => {
+                dropdown =
+                    dropdown
+                        .child(
+                            button_variant("menu-new-queue", "New queue", ghost).on_click(
+                                cx.listener(|this, _, w, cx| {
+                                    this.apply_menu(HeaderMenuIntent::Dismiss, w, cx);
+                                    this.state.create_queue();
+                                    this.state.save_session();
+                                    cx.notify();
+                                }),
+                            ),
+                        )
+                        .when(self.state.view_mode == ViewMode::Queue, |d| {
+                            d.child(
+                                button_variant("btn-rename-queue", "Rename queue", ghost).on_click(
+                                    cx.listener(|this, _, w, cx| {
+                                        this.apply_menu(HeaderMenuIntent::Dismiss, w, cx);
+                                        this.start_rename_queue(w, cx);
+                                    }),
+                                ),
+                            )
+                            .when(!self.state.queue().tracks.is_empty(), |d| {
+                                d.child(
+                                    button_variant("btn-clear-queue", "Clear queue", ghost)
+                                        .on_click(cx.listener(|this, _, w, cx| {
+                                            this.apply_menu(HeaderMenuIntent::Dismiss, w, cx);
+                                            if this.state.clear_active_queue() {
+                                                this.stop_audio();
+                                            }
+                                            this.state.save_session();
+                                            cx.notify();
+                                        })),
+                                )
+                            })
+                            .when(self.state.queues.len() > 1, |d| {
+                                d.child(
+                                    button_variant("btn-delete-queue", "Delete queue", ghost)
+                                        .on_click(cx.listener(|this, _, w, cx| {
+                                            this.apply_menu(HeaderMenuIntent::Dismiss, w, cx);
+                                            let idx = this.state.active_queue;
+                                            if this.state.close_queue(idx) {
+                                                this.stop_audio();
+                                            }
+                                            this.state.save_session();
+                                            cx.notify();
+                                        })),
+                                )
+                            })
+                        });
+            }
+            _ => {
+                dropdown = dropdown
+                    .child(
+                        button_variant("now-playing-menu", "Go to playing track", ghost).on_click(
                             cx.listener(|this, _, w, cx| {
-                                this.dismiss_more(w, cx);
-                                if this.state.clear_active_queue() {
-                                    this.stop_audio();
-                                }
-                                this.state.save_session();
-                                cx.notify();
+                                this.apply_menu(HeaderMenuIntent::Dismiss, w, cx);
+                                this.jump_to_playing(cx);
                             }),
                         ),
                     )
-                })
-                .when(self.state.queues.len() > 1, |d| {
-                    d.child(
-                        button_variant("btn-delete-queue", "Delete queue", ghost).on_click(
+                    .child(
+                        button_variant("seek-back", "Back 10 seconds", ghost).on_click(
                             cx.listener(|this, _, w, cx| {
-                                this.dismiss_more(w, cx);
-                                let idx = this.state.active_queue;
-                                if this.state.close_queue(idx) {
-                                    this.stop_audio();
-                                }
-                                this.state.save_session();
-                                cx.notify();
+                                this.apply_menu(HeaderMenuIntent::Dismiss, w, cx);
+                                this.seek_relative(-10, cx);
                             }),
                         ),
                     )
-                })
-            })
-            .child(
-                button_variant(
-                    "btn-theme",
-                    format!("Theme · {}", bd_gui::active_theme().label()),
-                    ghost,
-                )
-                .on_click(cx.listener(|this, _, w, cx| {
-                    this.dismiss_more(w, cx);
-                    bd_gui::theme_sync::choose_next_shared_theme(cx);
-                    cx.notify();
-                })),
-            )
-            .child(
-                button_variant("seek-back", "Back 10 seconds", ghost).on_click(cx.listener(
-                    |this, _, w, cx| {
-                        this.dismiss_more(w, cx);
-                        this.seek_relative(-10, cx);
-                    },
-                )),
-            )
-            .child(
-                button_variant("seek-forward", "Forward 10 seconds", ghost).on_click(cx.listener(
-                    |this, _, w, cx| {
-                        this.dismiss_more(w, cx);
-                        this.seek_relative(10, cx);
-                    },
-                )),
-            )
-            .child(
-                button_variant("now-playing-menu", "Go to playing track", ghost).on_click(
-                    cx.listener(|this, _, w, cx| {
-                        this.dismiss_more(w, cx);
-                        this.jump_to_playing(cx);
-                    }),
-                ),
-            )
+                    .child(
+                        button_variant("seek-forward", "Forward 10 seconds", ghost).on_click(
+                            cx.listener(|this, _, w, cx| {
+                                this.apply_menu(HeaderMenuIntent::Dismiss, w, cx);
+                                this.seek_relative(10, cx);
+                            }),
+                        ),
+                    );
+            }
+        }
+        dropdown
     }
 }
 
@@ -926,7 +995,7 @@ impl gpui::Render for PlayerView {
             .flex_col()
             .bg(bd_gui::canvas_bg())
             .text_color(color(Role::Body))
-            .child(self.render_titlebar(window, cx))
+            .child(self.render_titlebar(window, search_width, cx))
             // Main split: Folder sidebar + Tracks / Multi-Queue pane
             .child(
                 div()
@@ -943,12 +1012,7 @@ impl gpui::Render for PlayerView {
                                 .child(render_sidebar(self, &self.folder_scroll, cx)),
                         )
                     })
-                    .child(render_tracks_pane(
-                        self,
-                        &self.track_scroll,
-                        search_width,
-                        cx,
-                    )),
+                    .child(render_tracks_pane(self, &self.track_scroll, cx)),
             )
             // Transport bar
             .child(render_transport(
@@ -985,25 +1049,27 @@ impl gpui::Render for PlayerView {
                     )
                 },
             )
-            .when(self.more_open, |d| {
+            .when(self.menu.is_expanded(), |d| {
                 d.child(gpui::deferred(
                     div()
                         .absolute()
                         .left_0()
                         .right_0()
-                        .top(px(bd_gui::HEADER_HEIGHT + 1.))
+                        .top(px(HEADER_HEIGHT + 1.))
                         .bottom_0()
                         .occlude()
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(|this, _, w, cx| {
-                                this.dismiss_more(w, cx);
+                                this.apply_menu(HeaderMenuIntent::Dismiss, w, cx);
                                 w.prevent_default();
                                 cx.stop_propagation();
                             }),
                         ),
                 ))
-                .child(gpui::deferred(self.more(window, cx)).with_priority(1))
+                .when_some(self.menu.active_group, |d, group| {
+                    d.child(gpui::deferred(self.menu_dropdown(group, window, cx)).with_priority(1))
+                })
             })
             .children(bd_gui::resize_grips(window))
     }

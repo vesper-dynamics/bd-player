@@ -1,12 +1,13 @@
 # bd-player · handoff
 
-Updated 2026-12-31.
+Updated 2027-01-01.
 
 ## True now
 
-- Folder-first music with queue tabs, search, artwork and media-key support (MPRIS2).
+- Folder-first music on the Dragon palette with a unified header (`header_menu_region` for `File`/`Queue`/`Playback`, folder/queue tabs, contextual search), collapsible folder sidebar, artwork, wheel volume, and MPRIS2.
 - Playback follows the queue it started from; a filter plays its visible tracks.
 - One background writer saves the session, so an abrupt exit can lose the last change.
+- Independent version `0.5.1`.
 
 ## Broken or untested
 

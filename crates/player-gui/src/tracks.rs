@@ -17,7 +17,7 @@ pub fn render_tabs(view_ref: &PlayerView, cx: &mut Context<PlayerView>) -> Div {
         pill("tab-folder", "Folder", view_mode == ViewMode::Folder).on_click(cx.listener(
             |this, _, _, cx| {
                 this.state.view_mode = ViewMode::Folder;
-                this.more_open = false;
+                this.menu.dismiss();
                 this.renaming_queue = false;
                 cx.notify();
             },
@@ -55,7 +55,7 @@ pub fn render_tabs(view_ref: &PlayerView, cx: &mut Context<PlayerView>) -> Div {
                     this.state.active_queue = q_idx;
                     this.state.view_mode = ViewMode::Queue;
                     this.renaming_queue = false;
-                    this.more_open = false;
+                    this.menu.dismiss();
                     cx.notify();
                 }))
                 .child(SharedString::from(label)),
@@ -103,18 +103,17 @@ pub fn render_search(view_ref: &PlayerView, cx: &mut Context<PlayerView>) -> Div
         })
 }
 
-/// Render the virtualized track list with compact-width navigation fallback.
+/// Render the virtualized track list; tabs and search live in the unified header.
 pub fn render_tracks_pane(
     view_ref: &PlayerView,
     scroll: &UniformListScrollHandle,
-    search_width: f32,
     cx: &mut Context<PlayerView>,
 ) -> Div {
     let view_mode = view_ref.state.view_mode;
     let filtered = view_ref.state.filtered_track_indices();
-    let visible_count = filtered
-        .as_ref()
-        .map_or_else(|| view_ref.state.active_view_len(), Vec::len);
+    let total_count = view_ref.state.active_view_len();
+    let visible_count = filtered.as_ref().map_or(total_count, Vec::len);
+    let searching = !view_ref.state.search_query.is_empty();
     let view = cx.entity().clone();
 
     div()
@@ -124,36 +123,6 @@ pub fn render_tracks_pane(
         .flex()
         .flex_col()
         .bg(bd_gui::canvas_bg())
-        .child(
-            row()
-                .px_2()
-                .py_1()
-                .gap_1()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .child(render_tabs(view_ref, cx)),
-                )
-                .when(search_width > 0., |d| {
-                    d.child(
-                        div()
-                            .w(px(search_width))
-                            .flex_none()
-                            .overflow_hidden()
-                            .child(render_search(view_ref, cx)),
-                    )
-                })
-                .child(
-                    icon_button(
-                        "search-toggle",
-                        Icon::Search,
-                        "Filter tracks (Ctrl+F)",
-                        view_ref.search_visible,
-                    )
-                    .on_click(cx.listener(|this, _, w, cx| this.toggle_search(w, cx))),
-                ),
-        )
         .when(
             view_mode == ViewMode::Queue && view_ref.renaming_queue,
             |d| {
@@ -230,8 +199,10 @@ pub fn render_tracks_pane(
                                     let view_down = view.clone();
                                     let view_act = view.clone();
 
-                                    let bg = if is_playing || is_selected {
+                                    let bg = if is_selected {
                                         color(Role::Focus)
+                                    } else if is_playing {
+                                        color(Role::Panel)
                                     } else {
                                         bd_gui::canvas_bg()
                                     };
@@ -514,16 +485,14 @@ pub fn render_tracks_pane(
                     cx,
                 )),
         )
-        .child(
-            div()
-                .px_3()
-                .py_1()
-                .text_size(px(11.5))
-                .text_color(color(Role::Muted))
-                .child(if visible_count == 1 {
-                    "1 track".into()
-                } else {
-                    format!("{visible_count} tracks")
-                }),
-        )
+        .when(searching, |d| {
+            d.child(
+                div()
+                    .px_3()
+                    .py_1()
+                    .text_size(px(11.5))
+                    .text_color(color(Role::Muted))
+                    .child(format!("{visible_count} of {total_count}")),
+            )
+        })
 }
