@@ -2,7 +2,7 @@
 
 use crate::model::{FolderEntry, Track};
 use std::cmp::Ordering;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const AUDIO_EXTENSIONS: &[&str] = &["mp3", "flac", "ogg", "opus", "wav", "m4a", "aac"];
 
@@ -67,6 +67,87 @@ pub fn list_tracks_recursive(dir: &Path) -> Vec<Track> {
     }
 
     result
+}
+
+/// List immediate subdirectories and audio tracks inside `dir` using filenames only
+/// (no per-file tag reads, so large folders open immediately).
+#[must_use]
+pub fn list_folder_fast(dir: &Path) -> (Vec<FolderEntry>, Vec<Track>) {
+    let mut folders = Vec::new();
+    let mut tracks = Vec::new();
+
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return (folders, tracks);
+    };
+
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if name.starts_with('.') {
+            continue;
+        }
+        if meta.is_dir() {
+            let name = name.to_string();
+            folders.push(FolderEntry { path, name });
+        } else if meta.is_file() && is_audio_file(&path) {
+            tracks.push(track_from_path_fast(&path, meta.len()));
+        }
+    }
+
+    folders.sort_by(|a, b| natural_cmp(&a.name, &b.name));
+    tracks.sort_by(|a, b| natural_cmp(&a.title, &b.title));
+    (folders, tracks)
+}
+
+/// Read embedded artist and title tags for a batch of track paths on a background worker.
+#[must_use]
+pub fn read_track_tags_batch(paths: &[PathBuf]) -> Vec<(PathBuf, Option<String>, Option<String>)> {
+    paths
+        .iter()
+        .filter_map(|path| {
+            let tags = crate::tags::read_tags(path);
+            if tags.title.is_some() || tags.artist.is_some() {
+                Some((path.clone(), tags.title, tags.artist))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+/// Construct a [`Track`] from a file path and byte length without reading embedded tags.
+#[must_use]
+pub fn track_from_path_fast(path: &Path, file_size: u64) -> Track {
+    let title = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("<untitled>")
+        .to_string();
+    let folder_name = path
+        .parent()
+        .and_then(|p| p.file_name())
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_string();
+    let format = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_uppercase();
+
+    Track {
+        path: path.to_path_buf(),
+        title,
+        artist: None,
+        folder_name,
+        format,
+        file_size,
+    }
 }
 
 /// Construct a [`Track`] from a file path and byte length, reading embedded artist/title tags

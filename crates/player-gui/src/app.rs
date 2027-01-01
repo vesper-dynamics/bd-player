@@ -1,6 +1,6 @@
 //! Root GPUI view wiring titlebar, folder sidebar, multi-queue tracks, and audio polling.
 
-use crate::sidebar::render_sidebar;
+use crate::sidebar::{SIDEBAR_COLLAPSED_WIDTH, SIDEBAR_EXPANDED_WIDTH, render_sidebar};
 use crate::tracks::{render_search, render_tabs, render_tracks_pane};
 use crate::transport::{clamped_seek, render_transport};
 use crate::{
@@ -14,8 +14,8 @@ use bd_gui::{
     icon_button, keyboard_group, titlebar_shell,
 };
 use bd_player_core::{
-    ArtFormat, AudioEngine, AudioSnapshot, PlayerState, ViewMode, list_tracks_recursive,
-    load_album_art,
+    ArtFormat, AudioEngine, AudioSnapshot, PlayerState, ViewMode, list_folder_fast,
+    list_tracks_recursive, load_album_art, read_track_tags_batch,
 };
 use gpui::{
     Bounds, Context, Decorations, Entity, FocusHandle, Focusable, Image, ImageFormat, KeyDownEvent,
@@ -60,6 +60,8 @@ pub struct PlayerView {
     pub dragging_vol: Rc<Cell<bool>>,
     pub(crate) search_visible: bool,
     pub(crate) sidebar_visible: bool,
+    pub(crate) folder_loading: bool,
+    folder_generation: u64,
     pub(crate) hovered_track: Option<usize>,
     search_extent: MotionValue,
     sidebar_extent: MotionValue,
@@ -79,7 +81,8 @@ pub struct PlayerView {
 impl PlayerView {
     /// Create a new `bd-player` root view and start the 100ms playback progress poller.
     pub fn new(initial_dir: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let state = PlayerState::new(initial_dir);
+        let state = PlayerState::new_deferred(initial_dir);
+        let initial_folder = state.current_folder.clone();
         let audio = AudioEngine::start(state.volume);
         let audio_snap = audio.snapshot();
         let mpris = MprisHandle::start(Projection::read(&audio_snap, &state));
@@ -134,9 +137,11 @@ impl PlayerView {
             dragging_vol: Rc::new(Cell::new(false)),
             search_visible: false,
             sidebar_visible: true,
+            folder_loading: true,
+            folder_generation: 0,
             hovered_track: None,
             search_extent: MotionValue::new(0., Instant::now()),
-            sidebar_extent: MotionValue::new(252., Instant::now()),
+            sidebar_extent: MotionValue::new(SIDEBAR_EXPANDED_WIDTH, Instant::now()),
             last_notice: String::new(),
             notice_until: None,
             art_loaded_for: None,
@@ -150,21 +155,95 @@ impl PlayerView {
             track_scroll: UniformListScrollHandle::new(),
         };
 
-        // Preload art and scroll to last active track from saved session so Space resumes immediately.
+        // Preload artwork for last active track and load the folder asynchronously so
+        // large MP3 directories never stall window startup.
         if let Some(last_path) = view.state.queue().current_track().map(|t| t.path.clone()) {
-            view.load_artwork_for(Some(last_path.clone()));
-            if let Some(idx) = view
-                .state
-                .folder_tracks
-                .iter()
-                .position(|t| t.path == last_path)
-            {
-                view.state.selected_track_vis = Some(idx);
-                view.track_scroll
-                    .scroll_to_item(idx, ScrollStrategy::Center);
-            }
+            view.load_artwork_for(Some(last_path));
         }
+        view.browse_folder_async(initial_folder, false, cx);
         view
+    }
+
+    /// Load a folder off the UI thread: fast filename-first listing followed by chunked
+    /// background ID3/metadata enrichment, cancelling stale work on rapid navigation.
+    pub(crate) fn browse_folder_async(
+        &mut self,
+        dir: PathBuf,
+        save_session: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.folder_generation = self.folder_generation.wrapping_add(1);
+        let generation = self.folder_generation;
+        self.folder_loading = true;
+        self.state.current_folder = dir.clone();
+        self.state.view_mode = ViewMode::Folder;
+        self.state.selected_track_vis = None;
+        self.state.subfolders.clear();
+        self.state.folder_tracks.clear();
+        cx.notify();
+
+        let dir_for_scan = dir.clone();
+        let list_task = cx
+            .background_executor()
+            .spawn(async move { list_folder_fast(&dir_for_scan) });
+
+        cx.spawn(async move |weak, cx| {
+            let (subfolders, tracks) = list_task.await;
+            let track_paths: Vec<PathBuf> = tracks.iter().map(|t| t.path.clone()).collect();
+            let applied = weak
+                .update(cx, |this, cx| {
+                    if this.folder_generation != generation {
+                        return false;
+                    }
+                    this.folder_loading = false;
+                    this.state.apply_folder_listing(dir, subfolders, tracks);
+                    if let Some(last_path) =
+                        this.state.queue().current_track().map(|t| t.path.clone())
+                        && let Some(idx) = this
+                            .state
+                            .folder_tracks
+                            .iter()
+                            .position(|t| t.path == last_path)
+                    {
+                        this.state.selected_track_vis = Some(idx);
+                        this.track_scroll
+                            .scroll_to_item(idx, ScrollStrategy::Center);
+                    }
+                    if save_session {
+                        this.state.save_session();
+                    }
+                    cx.notify();
+                    true
+                })
+                .unwrap_or(false);
+
+            if !applied || track_paths.is_empty() {
+                return;
+            }
+
+            for chunk in track_paths.chunks(200) {
+                let batch = chunk.to_vec();
+                let updates = cx
+                    .background_executor()
+                    .spawn(async move { read_track_tags_batch(&batch) })
+                    .await;
+                let keep_going = weak
+                    .update(cx, |this, cx| {
+                        if this.folder_generation != generation {
+                            return false;
+                        }
+                        if this.state.apply_track_tags(&updates) {
+                            cx.notify();
+                        }
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
     fn poll_audio(&mut self, cx: &mut Context<Self>) {
@@ -410,10 +489,7 @@ impl PlayerView {
             {
                 let target = dir.to_path_buf();
                 let _ = weak.update(cx, |this, cx| {
-                    this.state.open_folder(target);
-                    this.state.view_mode = ViewMode::Folder;
-                    this.state.save_session();
-                    cx.notify();
+                    this.browse_folder_async(target, true, cx);
                 });
             }
         })
@@ -781,18 +857,6 @@ impl PlayerView {
             )
             .child(menu_region)
             .child(
-                icon_button(
-                    "folder-panel",
-                    Icon::PanelLeft,
-                    "Folders",
-                    self.sidebar_visible,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.sidebar_visible = !this.sidebar_visible;
-                    cx.notify();
-                })),
-            )
-            .child(
                 div()
                     .min_w(px(0.))
                     .max_w(px(520.))
@@ -852,14 +916,13 @@ impl PlayerView {
 
         match group {
             0 => {
-                dropdown = dropdown.child(
-                    button_variant("btn-browse-dir", "Open folder…", ghost).on_click(cx.listener(
-                        |this, _, w, cx| {
+                dropdown =
+                    dropdown.child(button_variant("btn-browse-dir", "Open", ghost).on_click(
+                        cx.listener(|this, _, w, cx| {
                             this.apply_menu(HeaderMenuIntent::Dismiss, w, cx);
                             this.choose_folder(cx);
-                        },
-                    )),
-                );
+                        }),
+                    ));
             }
             1 => {
                 dropdown =
@@ -963,7 +1026,11 @@ impl gpui::Render for PlayerView {
 
         let now = Instant::now();
         let reduced = cx.reduce_motion();
-        let sidebar_target = if self.sidebar_visible { 252. } else { 0. };
+        let sidebar_target = if self.sidebar_visible {
+            SIDEBAR_EXPANDED_WIDTH
+        } else {
+            SIDEBAR_COLLAPSED_WIDTH
+        };
         let search_target = if self.search_visible { 205. } else { 0. };
         self.sidebar_extent.retarget(
             sidebar_target,
@@ -978,7 +1045,10 @@ impl gpui::Render for PlayerView {
         if self.sidebar_extent.moving(now) || self.search_extent.moving(now) {
             window.request_animation_frame();
         }
-        let sidebar_width = self.sidebar_extent.value(now).clamp(0., 252.);
+        let sidebar_width = self
+            .sidebar_extent
+            .value(now)
+            .clamp(SIDEBAR_COLLAPSED_WIDTH, SIDEBAR_EXPANDED_WIDTH);
         let search_width = self.search_extent.value(now).clamp(0., 205.);
         keyboard_group(div().relative())
             .id("bd-player-root")
@@ -1003,15 +1073,13 @@ impl gpui::Render for PlayerView {
                     .w_full()
                     .flex()
                     .overflow_hidden()
-                    .when(sidebar_width > 0., |d| {
-                        d.child(
-                            div()
-                                .w(px(sidebar_width))
-                                .flex_none()
-                                .overflow_hidden()
-                                .child(render_sidebar(self, &self.folder_scroll, cx)),
-                        )
-                    })
+                    .child(
+                        div()
+                            .w(px(sidebar_width))
+                            .flex_none()
+                            .overflow_hidden()
+                            .child(render_sidebar(self, sidebar_width, &self.folder_scroll, cx)),
+                    )
                     .child(render_tracks_pane(self, &self.track_scroll, cx)),
             )
             // Transport bar

@@ -1,4 +1,4 @@
-//! Left-hand folder browser sidebar (zero database, direct filesystem navigation).
+//! Left-hand folder browser sidebar (collapsible to a slim rail with its own toggle).
 
 use crate::app::PlayerView;
 use crate::scrollbar::render_scrollbar;
@@ -7,12 +7,49 @@ use gpui::{
     Context, Div, SharedString, UniformListScrollHandle, div, prelude::*, px, uniform_list,
 };
 
-/// Render the left folder browser pane.
+/// Width of the collapsed sidebar rail keeping the folder toggle accessible.
+pub const SIDEBAR_COLLAPSED_WIDTH: f32 = 40.;
+/// Width of the expanded folder sidebar.
+pub const SIDEBAR_EXPANDED_WIDTH: f32 = 252.;
+
+/// Render the left folder browser pane, or a slim edge rail when collapsed.
 pub fn render_sidebar(
     view_ref: &PlayerView,
+    width: f32,
     scroll: &UniformListScrollHandle,
     cx: &mut Context<PlayerView>,
 ) -> Div {
+    let expanded = view_ref.sidebar_visible;
+    let toggle_btn = icon_button(
+        "folder-panel",
+        Icon::PanelLeft,
+        if expanded {
+            "Collapse folders"
+        } else {
+            "Show folders"
+        },
+        expanded,
+    )
+    .on_click(cx.listener(|this, _, _, cx| {
+        this.sidebar_visible = !this.sidebar_visible;
+        cx.notify();
+    }));
+
+    if width < 96. {
+        return div()
+            .w(px(width))
+            .flex_none()
+            .h_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .py_1()
+            .bg(color(Role::Panel))
+            .border_r_1()
+            .border_color(color(Role::Border).opacity(0.45))
+            .child(toggle_btn);
+    }
+
     let current_path = view_ref.state.current_folder.display().to_string();
     let current = view_ref.state.current_folder.file_name().map_or_else(
         || current_path.clone(),
@@ -25,7 +62,7 @@ pub fn render_sidebar(
     let view = cx.entity().clone();
 
     div()
-        .w(px(252.))
+        .w(px(SIDEBAR_EXPANDED_WIDTH))
         .flex_none()
         .h_full()
         .flex()
@@ -33,19 +70,19 @@ pub fn render_sidebar(
         .bg(color(Role::Panel))
         .border_r_1()
         .border_color(color(Role::Border).opacity(0.45))
-        // One compact location row with contextual folder actions.
+        // One compact location row with sidebar toggle and contextual folder actions.
         .child(
             bd_gui::row()
                 .gap_1()
-                .px_2()
+                .px_1()
                 .py_1()
+                .child(toggle_btn)
                 .child(
                     icon_button("btn-up", Icon::ArrowUp, "Up one folder", false).on_click(
                         cx.listener(|this, _, _, cx| {
-                            this.state.open_parent();
-                            this.state.view_mode = bd_player_core::ViewMode::Folder;
-                            this.state.save_session();
-                            cx.notify();
+                            if let Some(parent) = this.state.current_folder.parent() {
+                                this.browse_folder_async(parent.to_path_buf(), true, cx);
+                            }
                         }),
                     ),
                 )
@@ -109,11 +146,7 @@ pub fn render_sidebar(
                                         .on_click(move |_, _, cx| {
                                             let target = path.clone();
                                             view_click.update(cx, |this, cx| {
-                                                this.state.open_folder(target);
-                                                this.state.view_mode =
-                                                    bd_player_core::ViewMode::Folder;
-                                                this.state.save_session();
-                                                cx.notify();
+                                                this.browse_folder_async(target, true, cx);
                                             });
                                         })
                                         .child(icon_view(Icon::Files, 18., Role::Muted))

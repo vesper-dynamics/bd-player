@@ -50,13 +50,29 @@ pub struct PlayerState {
 }
 
 impl PlayerState {
-    /// Initialize player state from an optional CLI folder or saved session.
+    /// Initialize player state from an optional CLI folder or saved session, loading
+    /// the initial folder synchronously.
     #[must_use]
     pub fn new(initial_folder: Option<PathBuf>) -> Self {
         Self::from_session(initial_folder, load_session())
     }
 
+    /// Initialize player state without blocking on filesystem scanning; the caller
+    /// populates `current_folder` asynchronously via [`Self::apply_folder_listing`].
+    #[must_use]
+    pub fn new_deferred(initial_folder: Option<PathBuf>) -> Self {
+        Self::from_session_with_load(initial_folder, load_session(), false)
+    }
+
     fn from_session(initial_folder: Option<PathBuf>, saved: Option<SavedSession>) -> Self {
+        Self::from_session_with_load(initial_folder, saved, true)
+    }
+
+    fn from_session_with_load(
+        initial_folder: Option<PathBuf>,
+        saved: Option<SavedSession>,
+        load_now: bool,
+    ) -> Self {
         let default_dir = initial_folder
             .or_else(|| saved.as_ref().and_then(|s| s.current_folder.clone()))
             .or_else(dirs::audio_dir)
@@ -88,8 +104,54 @@ impl PlayerState {
             shuffle_step: 1,
             status_message: String::new(),
         };
-        state.open_folder(default_dir);
+        if load_now {
+            state.open_folder(default_dir);
+        }
         state
+    }
+
+    /// Apply a background folder listing without blocking the UI thread.
+    pub fn apply_folder_listing(
+        &mut self,
+        dir: PathBuf,
+        subfolders: Vec<FolderEntry>,
+        folder_tracks: Vec<Track>,
+    ) {
+        self.status_message.clear();
+        self.current_folder = dir;
+        self.subfolders = subfolders;
+        self.folder_tracks = folder_tracks;
+    }
+
+    /// Apply background-loaded artist/title metadata to matching tracks in `folder_tracks`.
+    /// Returns `true` if any visible track changed.
+    pub fn apply_track_tags(
+        &mut self,
+        updates: &[(PathBuf, Option<String>, Option<String>)],
+    ) -> bool {
+        if updates.is_empty() {
+            return false;
+        }
+        let mut by_path = std::collections::HashMap::with_capacity(updates.len());
+        for (path, title, artist) in updates {
+            by_path.insert(path.as_path(), (title, artist));
+        }
+        let mut changed = false;
+        for track in &mut self.folder_tracks {
+            if let Some((title, artist)) = by_path.get(track.path.as_path()) {
+                if let Some(t) = title
+                    && track.title != *t
+                {
+                    track.title = t.clone();
+                    changed = true;
+                }
+                if track.artist != **artist {
+                    track.artist = (*artist).clone();
+                    changed = true;
+                }
+            }
+        }
+        changed
     }
 
     /// Navigate the folder browser to `dir` immediately.

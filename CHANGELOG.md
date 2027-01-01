@@ -4,7 +4,9 @@
 
 - Independent music-player version without `-dev`.
 - Default to the Dragon black/red palette.
-- Unified application header combining the inline `File` / `Queue` / `Playback` menu (`bd-gui::header_menu_region`), folder/queue tabs, contextual search (`Ctrl+F`) and window controls without a second top toolbar.
+- Unified application header combining the inline `File` (`Open`), `Queue` and `Playback` menu (`bd-gui::header_menu_region`), matching folder/queue tabs, contextual search (`Ctrl+F`) and window controls without a second top toolbar.
+- Non-blocking two-phase folder loading (fast filename-first listing followed by background ID3/metadata enrichment) so large MP3 folders open immediately.
+- Sidebar toggle moved onto the sidebar itself, collapsing to a slim 40px rail so the panel remains discoverable when collapsed.
 - Single-row folder sidebar header, distinct playing vs. selected track styling, wheel volume adjustment, and quieter idle transport chrome.
 
 ## 0.5.0-dev

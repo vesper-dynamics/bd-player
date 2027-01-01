@@ -88,7 +88,7 @@ with Image.open(first) as a, Image.open(opened) as b, Image.open(dismissed) as c
     assert not ImageChops.difference(a.crop(box),c.crop(box)).getbbox(), "inline header menu did not dismiss"
 
 # Select the first regular queue tab in the unified header and inspect Queue actions.
-input_click(offset[0]+geom["x"]+190,offset[1]+geom["y"]+21)
+input_click(offset[0]+geom["x"]+150,offset[1]+geom["y"]+21)
 queue=capture("queue")
 input_click(offset[0]+geom["x"]+24,offset[1]+geom["y"]+21)
 input_click(offset[0]+geom["x"]+112,offset[1]+geom["y"]+21)
@@ -119,9 +119,9 @@ time.sleep(.35)
 search_closed=capture("search-closed")
 with Image.open(search) as a, Image.open(search_closed) as b:
     assert ImageChops.difference(a.convert("RGB").crop((geom["x"]+geom["width"]-360,geom["y"]+4,geom["x"]+geom["width"]-110,geom["y"]+40)),b.convert("RGB").crop((geom["x"]+geom["width"]-360,geom["y"]+4,geom["x"]+geom["width"]-110,geom["y"]+40))).getbbox(), "search did not reveal"
-input_click(offset[0]+geom["x"]+64,offset[1]+geom["y"]+21)
+input_click(offset[0]+geom["x"]+20,offset[1]+geom["y"]+62)
 time.sleep(.45)
 collapsed=capture("folders-collapsed")
 with Image.open(search_closed) as a, Image.open(collapsed) as b:
-    assert ImageChops.difference(a.convert("RGB").crop((10,50,240,260)),b.convert("RGB").crop((10,50,240,260))).getbbox(), "folders did not collapse"
+    assert ImageChops.difference(a.convert("RGB").crop((45,50,240,260)),b.convert("RGB").crop((45,50,240,260))).getbbox(), "folders did not collapse"
 print("PASS native music player, unified header, inline menus, cancelled queue rename, contextual search and folder toggle")
