@@ -2,12 +2,16 @@
 
 use crate::app::PlayerView;
 use crate::scrollbar::render_scrollbar;
-use bd_gui::{ButtonVariant, Icon, Role, button_variant, color, icon_button, icon_view, row};
-use bd_player_core::ViewMode;
-use gpui::{
-    Context, Div, FontWeight, SharedString, UniformListScrollHandle, div, prelude::*, px,
-    uniform_list,
+use bd_gui::{
+    ButtonVariant, Icon, Role, button_variant, color, icon_button, icon_view,
+    prelude::*,
+    row, tab_button,
+    ui::{
+        A11yRole, Context, Div, FontWeight, SharedString, UniformListScrollHandle, div, px,
+        uniform_list,
+    },
 };
+use bd_player_core::ViewMode;
 
 /// Folder and queue tabs, styled consistently and scrollable when many queues are present.
 pub fn render_tabs(view_ref: &PlayerView, cx: &mut Context<PlayerView>) -> Div {
@@ -24,73 +28,28 @@ pub fn render_tabs(view_ref: &PlayerView, cx: &mut Context<PlayerView>) -> Div {
         .to_string();
 
     let mut tab_strip = row().gap_1().child(
-        div()
-            .id("tab-folder")
-            .role(gpui::Role::Button)
-            .aria_label(folder_label.clone())
-            .aria_selected(folder_active)
-            .tab_index(0)
-            .focus_visible(|d| d.border_1().border_color(color(Role::Accent)))
-            .flex_none()
-            .max_w(px(175.))
-            .truncate()
-            .px_2()
-            .py(px(3.))
-            .rounded_md()
-            .cursor_pointer()
-            .text_size(px(12.5))
-            .when(folder_active, |d| {
-                d.bg(color(Role::Focus)).text_color(color(Role::Body))
-            })
-            .when(!folder_active, |d| {
-                d.text_color(color(Role::Muted))
-                    .hover(|h| h.bg(color(Role::Hover)).text_color(color(Role::Body)))
-            })
-            .on_click(cx.listener(|this, _, _, cx| {
+        tab_button("tab-folder", folder_label, folder_active).on_click(cx.listener(
+            |this, _, _, cx| {
                 this.state.view_mode = ViewMode::Folder;
                 this.menu.dismiss();
                 this.renaming_queue = false;
                 cx.notify();
-            }))
-            .child(SharedString::from(folder_label)),
+            },
+        )),
     );
 
     for (q_idx, q) in view_ref.state.queues.iter().enumerate() {
         let is_active = view_mode == ViewMode::Queue && active_queue == q_idx;
         let label = format!("{} ({})", q.name, q.tracks.len());
-        let id = ("tab-queue", q_idx);
-        tab_strip = tab_strip.child(
-            div()
-                .id(id)
-                .role(gpui::Role::Button)
-                .aria_label(label.clone())
-                .aria_selected(is_active)
-                .tab_index(0)
-                .focus_visible(|d| d.border_1().border_color(color(Role::Accent)))
-                .flex_none()
-                .max_w(px(175.))
-                .truncate()
-                .px_2()
-                .py(px(3.))
-                .rounded_md()
-                .cursor_pointer()
-                .text_size(px(12.5))
-                .when(is_active, |d| {
-                    d.bg(color(Role::Focus)).text_color(color(Role::Body))
-                })
-                .when(!is_active, |d| {
-                    d.text_color(color(Role::Muted))
-                        .hover(|h| h.bg(color(Role::Hover)).text_color(color(Role::Body)))
-                })
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.state.active_queue = q_idx;
-                    this.state.view_mode = ViewMode::Queue;
-                    this.renaming_queue = false;
-                    this.menu.dismiss();
-                    cx.notify();
-                }))
-                .child(SharedString::from(label)),
-        );
+        tab_strip = tab_strip.child(tab_button(("tab-queue", q_idx), label, is_active).on_click(
+            cx.listener(move |this, _, _, cx| {
+                this.state.active_queue = q_idx;
+                this.state.view_mode = ViewMode::Queue;
+                this.renaming_queue = false;
+                this.menu.dismiss();
+                cx.notify();
+            }),
+        ));
     }
 
     row()
@@ -393,7 +352,7 @@ pub fn render_tracks_pane(
                                                                         },
                                                                     );
                                                                 })
-                                                                .role(gpui::Role::Button)
+                                                                .role(A11yRole::Button)
                                                                 .aria_label("Play next")
                                                                 .tab_index(0)
                                                                 .focus_visible(|d| {
@@ -441,7 +400,7 @@ pub fn render_tracks_pane(
                                                         })
                                                                 })
                                                                 .aria_label("Move track up")
-                                                                .role(gpui::Role::Button)
+                                                                .role(A11yRole::Button)
                                                                 .tab_index(0)
                                                                 .focus_visible(|d| {
                                                                     d.border_1().border_color(
@@ -483,7 +442,7 @@ pub fn render_tracks_pane(
                                                                     },
                                                                 )
                                                                 .aria_label("Move track down")
-                                                                .role(gpui::Role::Button)
+                                                                .role(A11yRole::Button)
                                                                 .tab_index(0)
                                                                 .focus_visible(|d| {
                                                                     d.border_1().border_color(
@@ -527,7 +486,7 @@ pub fn render_tracks_pane(
                                                                     cx.notify();
                                                                 });
                                                             })
-                                                            .role(gpui::Role::Button)
+                                                            .role(A11yRole::Button)
                                                             .aria_label(
                                                                 if mode == ViewMode::Folder {
                                                                     "Add to queue"

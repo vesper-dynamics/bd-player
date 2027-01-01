@@ -4,12 +4,14 @@ use crate::app::PlayerView;
 use bd_gui::{
     Icon, Role, color, icon_button, icon_view,
     media_controls::{media_island, transport_button},
+    prelude::*,
+    ui::{
+        Bounds, Context, Div, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent,
+        MouseUpEvent, ObjectFit, ScrollDelta, ScrollEvent, SharedString, Stateful, canvas, div,
+        fill, img, point, px, size,
+    },
 };
 use bd_player_core::format_time;
-use gpui::{
-    Bounds, Context, Div, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ObjectFit, SharedString, Stateful, canvas, div, fill, img, point, prelude::*, px, size,
-};
 use std::time::Duration;
 
 /// Render the bottom playback transport bar.
@@ -234,10 +236,10 @@ pub fn render_transport(view: &PlayerView, width: f32, cx: &mut Context<PlayerVi
                         .child(
                             media_island()
                                 .id("volume-controls-island")
-                                .on_scroll(cx.listener(|this, event: &gpui::ScrollEvent, _, cx| {
+                                .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
                                     let dy = match event.delta {
-                                        gpui::ScrollDelta::Pixels(p) => f32::from(p.y) / 12.,
-                                        gpui::ScrollDelta::Lines(l) => l.y,
+                                        ScrollDelta::Pixels(p) => f32::from(p.y) / 12.,
+                                        ScrollDelta::Lines(l) => l.y,
                                     };
                                     if dy.abs() > 0.01 {
                                         let step = dy.clamp(-3., 3.) * 0.05;

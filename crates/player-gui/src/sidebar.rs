@@ -2,13 +2,15 @@
 
 use crate::app::PlayerView;
 use crate::scrollbar::render_scrollbar;
-use bd_gui::{Icon, Role, color, icon_button, icon_view};
-use gpui::{
-    Context, Div, SharedString, UniformListScrollHandle, div, prelude::*, px, uniform_list,
+use bd_gui::{
+    Icon, Role, SIDEBAR_RAIL_WIDTH, color, icon_button, icon_view,
+    prelude::*,
+    sidebar_rail,
+    ui::{Context, Div, SharedString, UniformListScrollHandle, div, px, uniform_list},
 };
 
 /// Width of the collapsed sidebar rail keeping the folder toggle accessible.
-pub const SIDEBAR_COLLAPSED_WIDTH: f32 = 40.;
+pub const SIDEBAR_COLLAPSED_WIDTH: f32 = SIDEBAR_RAIL_WIDTH;
 /// Width of the expanded folder sidebar.
 pub const SIDEBAR_EXPANDED_WIDTH: f32 = 252.;
 
@@ -36,18 +38,7 @@ pub fn render_sidebar(
     }));
 
     if width < 96. {
-        return div()
-            .w(px(width))
-            .flex_none()
-            .h_full()
-            .flex()
-            .flex_col()
-            .items_center()
-            .py_1()
-            .bg(color(Role::Panel))
-            .border_r_1()
-            .border_color(color(Role::Border).opacity(0.45))
-            .child(toggle_btn);
+        return sidebar_rail(width, toggle_btn);
     }
 
     let current_path = view_ref.state.current_folder.display().to_string();

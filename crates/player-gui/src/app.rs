@@ -10,17 +10,20 @@ use crate::{
 use bd_gui::motion::{CONTROL, MORPH, MotionValue};
 use bd_gui::{
     ButtonVariant, HEADER_HEIGHT, HeaderMenuIntent, HeaderMenuState, Icon, Role, TextField,
-    button_variant, color, drag_spacer, header_menu_dropdown, header_menu_left, header_menu_region,
-    icon_button, keyboard_group, titlebar_shell,
+    button_variant, color, drag_spacer, header_menu_backdrop, header_menu_dropdown,
+    header_menu_left, header_menu_region, icon_button,
+    prelude::*,
+    titlebar_shell,
+    ui::{
+        Bounds, Context, Decorations, Div, Entity, FocusHandle, Focusable, Image, ImageFormat,
+        IntoElement, KeyDownEvent, PathPromptOptions, Pixels, Render, ScrollStrategy, SharedString,
+        UniformListScrollHandle, Window, deferred, div, px,
+    },
+    window_frame,
 };
 use bd_player_core::{
     ArtFormat, AudioEngine, AudioSnapshot, PlayerState, ViewMode, list_folder_fast,
     list_tracks_recursive, load_album_art, read_track_tags_batch,
-};
-use gpui::{
-    Bounds, Context, Decorations, Entity, FocusHandle, Focusable, Image, ImageFormat, KeyDownEvent,
-    MouseButton, PathPromptOptions, Pixels, ScrollStrategy, SharedString, UniformListScrollHandle,
-    Window, div, prelude::*, px,
 };
 use std::cell::Cell;
 use std::path::PathBuf;
@@ -829,12 +832,7 @@ impl PlayerView {
         cx.notify();
     }
 
-    fn render_titlebar(
-        &self,
-        window: &Window,
-        search_width: f32,
-        cx: &mut Context<Self>,
-    ) -> gpui::Div {
+    fn render_titlebar(&self, window: &Window, search_width: f32, cx: &mut Context<Self>) -> Div {
         let client = matches!(window.window_decorations(), Decorations::Client { .. });
         let slot_width = if self.menu.is_expanded() {
             px(184.)
@@ -1007,7 +1005,7 @@ impl PlayerView {
     }
 }
 
-impl gpui::Render for PlayerView {
+impl Render for PlayerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let desired_title = if self.audio_snap.is_playing || self.audio_snap.is_paused {
             self.audio_snap
@@ -1050,21 +1048,12 @@ impl gpui::Render for PlayerView {
             .value(now)
             .clamp(SIDEBAR_COLLAPSED_WIDTH, SIDEBAR_EXPANDED_WIDTH);
         let search_width = self.search_extent.value(now).clamp(0., 205.);
-        keyboard_group(div().relative())
+        window_frame(window)
             .id("bd-player-root")
-            .when(
-                matches!(window.window_decorations(), Decorations::Client { .. })
-                    && !window.is_maximized()
-                    && !window.is_fullscreen(),
-                |d| d.rounded_xl().overflow_hidden(),
-            )
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::handle_key_down))
-            .size_full()
             .flex()
             .flex_col()
-            .bg(bd_gui::canvas_bg())
-            .text_color(color(Role::Body))
             .child(self.render_titlebar(window, search_width, cx))
             // Main split: Folder sidebar + Tracks / Multi-Queue pane
             .child(
@@ -1118,25 +1107,13 @@ impl gpui::Render for PlayerView {
                 },
             )
             .when(self.menu.is_expanded(), |d| {
-                d.child(gpui::deferred(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .right_0()
-                        .top(px(HEADER_HEIGHT + 1.))
-                        .bottom_0()
-                        .occlude()
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, w, cx| {
-                                this.apply_menu(HeaderMenuIntent::Dismiss, w, cx);
-                                w.prevent_default();
-                                cx.stop_propagation();
-                            }),
-                        ),
-                ))
+                d.child(header_menu_backdrop(cx.listener(|this, _, w, cx| {
+                    this.apply_menu(HeaderMenuIntent::Dismiss, w, cx);
+                    w.prevent_default();
+                    cx.stop_propagation();
+                })))
                 .when_some(self.menu.active_group, |d, group| {
-                    d.child(gpui::deferred(self.menu_dropdown(group, window, cx)).with_priority(1))
+                    d.child(deferred(self.menu_dropdown(group, window, cx)).with_priority(1))
                 })
             })
             .children(bd_gui::resize_grips(window))

@@ -563,7 +563,6 @@ dependencies = [
  "bd-gui",
  "bd-player-core",
  "bd-theme",
- "gpui",
  "tempfile",
  "zbus 5.19.0",
 ]
