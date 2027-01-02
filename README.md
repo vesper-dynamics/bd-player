@@ -12,7 +12,7 @@ A native, offline Rust music player for the [Baby Dragon suite](https://github.c
 
 ![Folder browser and independent queue tabs in bd-player](assets/screenshots/main.png)
 
-*A native Wayland window showing the folder browser, independent queues and transport controls. All tracks shown are generated silent tagged FLAC fixtures.*
+*A native Wayland window showing the folder browser, independent queues and transport controls. All tracks shown are generated silent tagged WAV fixtures.*
 
 ## Highlights
 
