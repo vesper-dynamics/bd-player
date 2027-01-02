@@ -6,7 +6,7 @@
 
 A native, offline Rust music player for the [Baby Dragon suite](https://github.com/vesper-dynamics/baby-dragon). Browse your own directory tree, keep independent listening queues, and control playback without a library database or online metadata service.
 
-`0.5.0-dev` · Linux (Wayland & X11) · Rust / GPUI · [MIT](LICENSE)
+`0.5.1` · Linux (Wayland & X11) · Rust / GPUI · [MIT](LICENSE)
 
 [Build and run](#build-and-run) · [Controls and appearance](#controls-and-appearance) · [Media keys](#media-keys-and-desktop-integration) · [Development](#development)
 
