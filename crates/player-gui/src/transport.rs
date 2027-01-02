@@ -2,9 +2,9 @@
 
 use crate::app::PlayerView;
 use bd_gui::{
-    Icon, Role, color, icon_button, icon_view,
-    media_controls::{media_island, transport_button},
+    Icon, Role, color, icon_button, icon_view, media_island,
     prelude::*,
+    transport_button,
     ui::{
         Bounds, Context, Div, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent,
         MouseUpEvent, ObjectFit, ScrollDelta, ScrollEvent, SharedString, Stateful, canvas, div,

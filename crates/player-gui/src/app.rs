@@ -9,14 +9,14 @@ use crate::{
 };
 use bd_gui::motion::{CONTROL, MORPH, MotionValue};
 use bd_gui::{
-    ButtonVariant, HEADER_HEIGHT, HeaderMenuIntent, HeaderMenuState, Icon, Role, TextField,
-    button_variant, color, drag_spacer, header_menu_backdrop, header_menu_dropdown,
-    header_menu_left, header_menu_region, icon_button,
+    ButtonVariant, HEADER_HEIGHT, HeaderMenuIntent, HeaderMenuState, Icon, Role, TextField, button,
+    color, drag_spacer, header_menu_backdrop, header_menu_dropdown, header_menu_left,
+    header_menu_region, icon_button,
     prelude::*,
     titlebar_shell,
     ui::{
-        Bounds, Context, Decorations, Div, Entity, FocusHandle, Focusable, Image, ImageFormat,
-        IntoElement, KeyDownEvent, PathPromptOptions, Pixels, Render, ScrollStrategy, SharedString,
+        Bounds, Context, Div, Entity, FocusHandle, Focusable, Image, ImageFormat, IntoElement,
+        KeyDownEvent, PathPromptOptions, Pixels, Render, ScrollStrategy, SharedString,
         UniformListScrollHandle, Window, deferred, div, px,
     },
     window_frame,
@@ -92,11 +92,11 @@ impl PlayerView {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let search_field = cx.new(|cx| {
-            TextField::new("Filter tracks and folders", "Filter…", "", 512, cx)
+            TextField::try_new("Filter tracks and folders", "Filter…", "", 512, cx)
                 .expect("empty valid")
         });
         let rename_field = cx.new(|cx| {
-            TextField::new("Queue name", "Queue name…", "", 128, cx).expect("empty valid")
+            TextField::try_new("Queue name", "Queue name…", "", 128, cx).expect("empty valid")
         });
         cx.observe(&search_field, |this, field, cx| {
             let text = field.read(cx).text().to_string();
@@ -833,7 +833,7 @@ impl PlayerView {
     }
 
     fn render_titlebar(&self, window: &Window, search_width: f32, cx: &mut Context<Self>) -> Div {
-        let client = matches!(window.window_decorations(), Decorations::Client { .. });
+        let client = bd_gui::is_client_decorated(window);
         let slot_width = if self.menu.is_expanded() {
             px(184.)
         } else {
@@ -914,69 +914,63 @@ impl PlayerView {
 
         match group {
             0 => {
-                dropdown =
-                    dropdown.child(button_variant("btn-browse-dir", "Open", ghost).on_click(
-                        cx.listener(|this, _, w, cx| {
-                            this.apply_menu(HeaderMenuIntent::Dismiss, w, cx);
-                            this.choose_folder(cx);
-                        }),
-                    ));
+                dropdown = dropdown.child(button("btn-browse-dir", "Open", ghost).on_click(
+                    cx.listener(|this, _, w, cx| {
+                        this.apply_menu(HeaderMenuIntent::Dismiss, w, cx);
+                        this.choose_folder(cx);
+                    }),
+                ));
             }
             1 => {
-                dropdown =
-                    dropdown
-                        .child(
-                            button_variant("menu-new-queue", "New queue", ghost).on_click(
+                dropdown = dropdown
+                    .child(
+                        button("menu-new-queue", "New queue", ghost).on_click(cx.listener(
+                            |this, _, w, cx| {
+                                this.apply_menu(HeaderMenuIntent::Dismiss, w, cx);
+                                this.state.create_queue();
+                                this.state.save_session();
+                                cx.notify();
+                            },
+                        )),
+                    )
+                    .when(self.state.view_mode == ViewMode::Queue, |d| {
+                        d.child(button("btn-rename-queue", "Rename queue", ghost).on_click(
+                            cx.listener(|this, _, w, cx| {
+                                this.apply_menu(HeaderMenuIntent::Dismiss, w, cx);
+                                this.start_rename_queue(w, cx);
+                            }),
+                        ))
+                        .when(!self.state.queue().tracks.is_empty(), |d| {
+                            d.child(button("btn-clear-queue", "Clear queue", ghost).on_click(
                                 cx.listener(|this, _, w, cx| {
                                     this.apply_menu(HeaderMenuIntent::Dismiss, w, cx);
-                                    this.state.create_queue();
+                                    if this.state.clear_active_queue() {
+                                        this.stop_audio();
+                                    }
                                     this.state.save_session();
                                     cx.notify();
                                 }),
-                            ),
-                        )
-                        .when(self.state.view_mode == ViewMode::Queue, |d| {
-                            d.child(
-                                button_variant("btn-rename-queue", "Rename queue", ghost).on_click(
-                                    cx.listener(|this, _, w, cx| {
-                                        this.apply_menu(HeaderMenuIntent::Dismiss, w, cx);
-                                        this.start_rename_queue(w, cx);
-                                    }),
-                                ),
-                            )
-                            .when(!self.state.queue().tracks.is_empty(), |d| {
-                                d.child(
-                                    button_variant("btn-clear-queue", "Clear queue", ghost)
-                                        .on_click(cx.listener(|this, _, w, cx| {
-                                            this.apply_menu(HeaderMenuIntent::Dismiss, w, cx);
-                                            if this.state.clear_active_queue() {
-                                                this.stop_audio();
-                                            }
-                                            this.state.save_session();
-                                            cx.notify();
-                                        })),
-                                )
-                            })
-                            .when(self.state.queues.len() > 1, |d| {
-                                d.child(
-                                    button_variant("btn-delete-queue", "Delete queue", ghost)
-                                        .on_click(cx.listener(|this, _, w, cx| {
-                                            this.apply_menu(HeaderMenuIntent::Dismiss, w, cx);
-                                            let idx = this.state.active_queue;
-                                            if this.state.close_queue(idx) {
-                                                this.stop_audio();
-                                            }
-                                            this.state.save_session();
-                                            cx.notify();
-                                        })),
-                                )
-                            })
-                        });
+                            ))
+                        })
+                        .when(self.state.queues.len() > 1, |d| {
+                            d.child(button("btn-delete-queue", "Delete queue", ghost).on_click(
+                                cx.listener(|this, _, w, cx| {
+                                    this.apply_menu(HeaderMenuIntent::Dismiss, w, cx);
+                                    let idx = this.state.active_queue;
+                                    if this.state.close_queue(idx) {
+                                        this.stop_audio();
+                                    }
+                                    this.state.save_session();
+                                    cx.notify();
+                                }),
+                            ))
+                        })
+                    });
             }
             _ => {
                 dropdown = dropdown
                     .child(
-                        button_variant("now-playing-menu", "Go to playing track", ghost).on_click(
+                        button("now-playing-menu", "Go to playing track", ghost).on_click(
                             cx.listener(|this, _, w, cx| {
                                 this.apply_menu(HeaderMenuIntent::Dismiss, w, cx);
                                 this.jump_to_playing(cx);
@@ -984,20 +978,20 @@ impl PlayerView {
                         ),
                     )
                     .child(
-                        button_variant("seek-back", "Back 10 seconds", ghost).on_click(
-                            cx.listener(|this, _, w, cx| {
+                        button("seek-back", "Back 10 seconds", ghost).on_click(cx.listener(
+                            |this, _, w, cx| {
                                 this.apply_menu(HeaderMenuIntent::Dismiss, w, cx);
                                 this.seek_relative(-10, cx);
-                            }),
-                        ),
+                            },
+                        )),
                     )
                     .child(
-                        button_variant("seek-forward", "Forward 10 seconds", ghost).on_click(
-                            cx.listener(|this, _, w, cx| {
+                        button("seek-forward", "Forward 10 seconds", ghost).on_click(cx.listener(
+                            |this, _, w, cx| {
                                 this.apply_menu(HeaderMenuIntent::Dismiss, w, cx);
                                 this.seek_relative(10, cx);
-                            }),
-                        ),
+                            },
+                        )),
                     );
             }
         }
@@ -1040,7 +1034,7 @@ impl Render for PlayerView {
             if reduced { Duration::ZERO } else { CONTROL },
             now,
         );
-        if self.sidebar_extent.moving(now) || self.search_extent.moving(now) {
+        if self.sidebar_extent.is_moving(now) || self.search_extent.is_moving(now) {
             window.request_animation_frame();
         }
         let sidebar_width = self

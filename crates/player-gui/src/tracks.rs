@@ -1,9 +1,9 @@
 //! Main track pane with Folder view and Musicolet-style multi-queue tabs.
 
 use crate::app::PlayerView;
-use crate::scrollbar::render_scrollbar;
+use crate::scrollbar::scrollbar;
 use bd_gui::{
-    ButtonVariant, Icon, Role, button_variant, color, icon_button, icon_view,
+    ButtonVariant, Icon, Role, button, color, icon_button, icon_view,
     prelude::*,
     row, tab_button,
     ui::{
@@ -123,16 +123,14 @@ pub fn render_tracks_pane(
                         .gap_1()
                         .child(div().w(px(180.)).child(view_ref.rename_field.clone()))
                         .child(
-                            button_variant("btn-rename-save", "Save", ButtonVariant::Primary)
-                                .on_click(
-                                    cx.listener(|this, _, w, cx| this.commit_rename_queue(w, cx)),
-                                ),
+                            button("btn-rename-save", "Save", ButtonVariant::Primary).on_click(
+                                cx.listener(|this, _, w, cx| this.commit_rename_queue(w, cx)),
+                            ),
                         )
                         .child(
-                            button_variant("btn-rename-cancel", "Cancel", ButtonVariant::Ghost)
-                                .on_click(
-                                    cx.listener(|this, _, w, cx| this.cancel_rename_queue(w, cx)),
-                                ),
+                            button("btn-rename-cancel", "Cancel", ButtonVariant::Ghost).on_click(
+                                cx.listener(|this, _, w, cx| this.cancel_rename_queue(w, cx)),
+                            ),
                         ),
                 )
             },
@@ -527,9 +525,10 @@ pub fn render_tracks_pane(
                                 .size_full(),
                             ),
                         )
-                        .child(render_scrollbar(
+                        .child(scrollbar(
                             "track-scroll",
-                            scroll.clone(),
+                            scroll,
+                            bd_gui::Axis::Vertical,
                             view_ref.track_scrollbar.clone(),
                             cx,
                         )),

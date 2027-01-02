@@ -1,7 +1,7 @@
 //! Left-hand folder browser sidebar (collapsible to a slim rail with its own toggle).
 
 use crate::app::PlayerView;
-use crate::scrollbar::render_scrollbar;
+use crate::scrollbar::scrollbar;
 use bd_gui::{
     Icon, Role, SIDEBAR_RAIL_WIDTH, color, icon_button, icon_view,
     prelude::*,
@@ -155,9 +155,10 @@ pub fn render_sidebar(
                         .size_full(),
                     ),
                 )
-                .child(render_scrollbar(
+                .child(scrollbar(
                     "folder-scroll",
-                    scroll.clone(),
+                    scroll,
+                    bd_gui::Axis::Vertical,
                     view_ref.folder_scrollbar.clone(),
                     cx,
                 )),
